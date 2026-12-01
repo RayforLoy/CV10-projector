@@ -125,7 +125,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         } else if (padActive) {
             if (output != null) {
                 ScreenProjection.Point release = touchpad.release(sample.arrivalNs, minFlingVelocity);
-                if (release == null) output.endDrag();
+                if (release == null) output.endPadDrag();
                 else output.endPadSwipe(pixelX(release.x()), pixelY(release.y()));
             }
             padActive = false;

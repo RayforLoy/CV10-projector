@@ -3,7 +3,9 @@ package org.cv10.mirror;
 
 final class ControllerTouchpad {
     static final int RELEASE_MOTION_MS = 20;
-    private static final long RELEASE_MAX_AGE_NS = 60_000_000;
+    // On CF20 a quick lift repeats the final coordinate nine times for about 100 ms.
+    private static final long RELEASE_MAX_AGE_NS = 145_000_000;
+    private static final int MAX_UNCHANGED_REPORTS = 12;
     private static final double MAX_RELEASE_FRACTION = 0.025;
 
     private double cursorX, cursorY, scaleX, scaleY;
@@ -12,6 +14,7 @@ final class ControllerTouchpad {
     private long lastMotionNs;
     private double velocityX, velocityY;
     private boolean consistentMotion;
+    private int unchangedReports;
 
     void start(double cursorX, double cursorY, int touchX, int touchY, int width, int height,
                float speed, long sampleNs) {
@@ -25,6 +28,7 @@ final class ControllerTouchpad {
         lastMotionNs = sampleNs;
         velocityX = velocityY = 0;
         consistentMotion = false;
+        unchangedReports = 0;
         double pixelsPerStep = Math.min(width, height) * speed / 255.0;
         scaleX = pixelsPerStep / width;
         scaleY = pixelsPerStep / height;
@@ -46,13 +50,17 @@ final class ControllerTouchpad {
             velocityY = usable ? dy / elapsedMs : 0;
             lastMotionNs = sampleNs;
             point = next;
+            unchangedReports = 0;
+        } else if (unchangedReports <= MAX_UNCHANGED_REPORTS) {
+            unchangedReports++;
         }
         return point;
     }
 
     ScreenProjection.Point release(long sampleNs, int minFlingPxPerSecond) {
         long age = sampleNs - lastMotionNs;
-        if (!consistentMotion || age < 0 || age > RELEASE_MAX_AGE_NS) return null;
+        if (!consistentMotion || age < 0 || age > RELEASE_MAX_AGE_NS
+                || unchangedReports > MAX_UNCHANGED_REPORTS) return null;
         double speed = Math.hypot(velocityX, velocityY);
         if (speed * 1000 < 2.0 * minFlingPxPerSecond) return null;
         // The lift report carries no position. Supply only a short continuation for a recent swipe.

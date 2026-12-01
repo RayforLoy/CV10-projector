@@ -241,13 +241,22 @@ public final class OpticsCheck {
         pad.start(0.4, 0.6, 70, 150, 1080, 1920, 0.8f, 0);
         pad.move(82, 138, 16_000_000);
         ScreenProjection.Point last = pad.move(94, 126, 32_000_000);
-        ScreenProjection.Point release = pad.release(80_000_000, 100);
+        for (int i = 1; i <= 9; i++) {
+            check(pad.move(94, 126, (32 + i * 10) * 1_000_000L).equals(last),
+                    "repeated CF20 coordinates stay stationary while the pad reports contact");
+        }
+        ScreenProjection.Point release = pad.release(129_000_000, 100);
         check(release != null && release.x() > last.x() && release.y() < last.y(),
                 "fast diagonal release continues in the last motion direction");
         check(Math.hypot((release.x() - last.x()) * 1080, (release.y() - last.y()) * 1920) <= 27.001,
                 "release travel is bounded");
-        check(pad.release(100_000_000, 100) == null, "hold before release does not fling");
+        check(pad.release(182_000_000, 100) == null, "an intentional hold times out the swipe velocity");
+        for (int i = 10; i <= 13; i++) pad.move(94, 126, (32 + i * 10) * 1_000_000L);
+        check(pad.release(167_000_000, 100) == null, "additional held reports cancel the fling inside the grace period");
 
+        pad.start(0.4, 0.6, 70, 150, 1080, 1920, 0.8f, 0);
+        pad.move(82, 138, 16_000_000);
+        pad.move(94, 126, 32_000_000);
         pad.move(83, 136, 48_000_000);
         check(pad.release(56_000_000, 100) == null, "an abrupt reversal does not reuse the swipe velocity");
         pad.start(0.5, 0.5, 70, 70, 1920, 1080, 0.25f, 0);

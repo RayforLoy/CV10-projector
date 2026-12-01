@@ -7,19 +7,23 @@ import android.graphics.Path;
 import android.graphics.PointF;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 
 public final class MouseAccessibility extends AccessibilityService {
     private static final int DRAG_SEGMENT_MS = 16;
     private static final int RELEASE_SEGMENT_MS = 8;
+    private static final int STOPPED_MOTION_MS = 45;
     static MouseAccessibility connected;
     private final Handler main = new Handler(Looper.getMainLooper());
     private GestureDescription.StrokeDescription stroke;
     private final PointF position = new PointF();
     private final PointF desired = new PointF();
     private final PointF queuedStart = new PointF(), queuedEnd = new PointF();
-    private boolean busy, dragging, queued, queuedReleased, glidingRelease;
+    private boolean busy, dragging, queued, queuedReleased;
+    private long lastDragMotionMs;
+    private int releaseDurationMs;
 
     @Override protected void onServiceConnected() { connected = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
@@ -51,7 +55,8 @@ public final class MouseAccessibility extends AccessibilityService {
     private void startDrag(float x, float y, float toX, float toY) {
         desired.set(toX, toY);
         dragging = true;
-        glidingRelease = false;
+        releaseDurationMs = RELEASE_SEGMENT_MS;
+        lastDragMotionMs = (x == toX && y == toY) ? 0 : SystemClock.uptimeMillis() + DRAG_SEGMENT_MS;
         position.set(toX, toY);
         send(new GestureDescription.StrokeDescription(path(x, y, toX, toY), 0, DRAG_SEGMENT_MS, true), true);
     }
@@ -61,7 +66,18 @@ public final class MouseAccessibility extends AccessibilityService {
             queuedEnd.set(x, y);
         } else if (dragging) {
             desired.set(x, y);
-            glidingRelease = true;
+            releaseDurationMs = ControllerTouchpad.RELEASE_MOTION_MS;
+        }
+        endDrag();
+    }
+
+    void endPadDrag() {
+        if (dragging && !busy && lastDragMotionMs != 0
+                && SystemClock.uptimeMillis() - lastDragMotionMs > STOPPED_MOTION_MS) {
+            // Some views compute fling velocity before giving the tracker ACTION_UP.
+            // One new movement sample after the idle gap clears their last moving estimate.
+            desired.set(position.x + (position.x > 1 ? -1 : 1), position.y);
+            releaseDurationMs = 1;
         }
         endDrag();
     }
@@ -84,9 +100,10 @@ public final class MouseAccessibility extends AccessibilityService {
         if (dragging && !moved) return;
         Path segment = path(position.x, position.y, desired.x, desired.y);
         position.set(desired);
-        int duration = DRAG_SEGMENT_MS;
-        if (!dragging) {
-            duration = moved ? (glidingRelease ? ControllerTouchpad.RELEASE_MOTION_MS : RELEASE_SEGMENT_MS) : 1;
+        int duration = moved ? releaseDurationMs : 1;
+        if (dragging) {
+            duration = DRAG_SEGMENT_MS;
+            lastDragMotionMs = SystemClock.uptimeMillis() + duration;
         }
         send(stroke.continueStroke(segment, 0, duration, dragging), dragging);
     }
