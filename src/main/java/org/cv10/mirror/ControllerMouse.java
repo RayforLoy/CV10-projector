@@ -24,7 +24,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private final ControllerAim aim = new ControllerAim();
     private final ControllerTouchpad touchpad = new ControllerTouchpad();
     private final TriggerDrag trigger = new TriggerDrag();
-    private final int touchSlop;
+    private final int touchSlop, minFlingVelocity;
     private final Runnable timeout = this::pauseInput;
     private final Runnable homeHold = this::holdHome;
     private final Runnable homeTap = () -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME);
@@ -44,7 +44,9 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         this.renderer = renderer;
         this.main = main;
         audio = context.getSystemService(AudioManager.class);
-        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        ViewConfiguration viewConfig = ViewConfiguration.get(context);
+        touchSlop = viewConfig.getScaledTouchSlop();
+        minFlingVelocity = viewConfig.getScaledMinimumFlingVelocity();
         link = new Cv10ControllerLink(context, address, this);
     }
 
@@ -119,9 +121,13 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         MouseAccessibility output = MouseAccessibility.connected;
         if (lastPadTouched && !suppressPad) {
             if (!padActive) show(pointing);
-            dragPad(output, report);
+            dragPad(output, report, sample.arrivalNs);
         } else if (padActive) {
-            if (output != null) output.endDrag();
+            if (output != null) {
+                ScreenProjection.Point release = touchpad.release(sample.arrivalNs, minFlingVelocity);
+                if (release == null) output.endDrag();
+                else output.endPadSwipe(pixelX(release.x()), pixelY(release.y()));
+            }
             padActive = false;
             show(pointing);
         } else if (!lastPadTouched) {
@@ -206,15 +212,15 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         if (output != null && (pressed & Cv10ControllerReport.CONFIRM) != 0) output.tap(pixelX(x), pixelY(y));
     }
 
-    private void dragPad(MouseAccessibility output, Cv10ControllerReport report) {
+    private void dragPad(MouseAccessibility output, Cv10ControllerReport report, long sampleNs) {
         boolean start = !padActive;
         int previousX = pixelX(x), previousY = pixelY(y);
         if (start) {
             padActive = true;
             trigger.reset();
-            touchpad.start(x, y, report.touchX, report.touchY, width, height, padSpeed);
+            touchpad.start(x, y, report.touchX, report.touchY, width, height, padSpeed, sampleNs);
         } else {
-            show(touchpad.move(report.touchX, report.touchY));
+            show(touchpad.move(report.touchX, report.touchY, sampleNs));
         }
         int nextX = pixelX(x), nextY = pixelY(y);
         if (output != null && (start || nextX != previousX || nextY != previousY)) {

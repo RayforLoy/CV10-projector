@@ -23,6 +23,7 @@ public final class OpticsCheck {
         controllerButtonFlags();
         stationaryTouchDoesNotRepeatMovement();
         touchpadReturnsToContactOriginAfterClipping();
+        touchpadContinuesOnlyRecentSwipesOnRelease();
         triggerDragRequiresSustainedAimMotion();
         triggerDragUsesConfiguredAngle();
         controllerAim();
@@ -215,23 +216,46 @@ public final class OpticsCheck {
     private static void touchpadReturnsToContactOriginAfterClipping() {
         ControllerTouchpad pad = new ControllerTouchpad();
         ScreenProjection.Point origin = new ScreenProjection.Point(0.9, 0.1);
-        pad.start(origin.x(), origin.y(), 100, 130, 1920, 1080, 2.5f);
+        long time = 0;
+        pad.start(origin.x(), origin.y(), 100, 130, 1920, 1080, 2.5f, time);
         for (int repeated = 0; repeated < 100; repeated++) {
-            ScreenProjection.Point clipped = pad.move(230, 20);
+            ScreenProjection.Point clipped = pad.move(230, 20, time += 10_000_000);
             check(clipped.x() == 1 && clipped.y() == 0, "large motion clips against both screen edges");
-            ScreenProjection.Point inside = pad.move(106, 124);
+            ScreenProjection.Point inside = pad.move(106, 124, time += 10_000_000);
             check(inside.x() > origin.x() && inside.x() < 1
                     && inside.y() < origin.y() && inside.y() > 0, "reversing continues from the same anchor");
-            check(pad.move(100, 130).equals(origin), "repeated edge swipes leave no drift at the contact origin");
-            check(pad.move(102, 128).equals(origin), "contact jitter stays at the origin");
+            check(pad.move(100, 130, time += 10_000_000).equals(origin), "repeated edge swipes leave no drift at the contact origin");
+            check(pad.move(102, 128, time += 10_000_000).equals(origin), "contact jitter stays at the origin");
         }
 
         ScreenProjection.Point next = new ScreenProjection.Point(0.2, 0.7);
-        pad.start(next.x(), next.y(), 40, 160, 1080, 1920, 0.8f);
-        check(pad.move(40, 160).equals(next), "new portrait contact starts at the current aim");
-        ScreenProjection.Point moved = pad.move(90, 120);
+        pad.start(next.x(), next.y(), 40, 160, 1080, 1920, 0.8f, time);
+        check(pad.move(40, 160, time += 10_000_000).equals(next), "new portrait contact starts at the current aim");
+        ScreenProjection.Point moved = pad.move(90, 120, time += 10_000_000);
         check(moved.x() > next.x() && moved.y() < next.y(), "touch remains responsive after a layout change");
-        check(pad.move(40, 160).equals(next), "new contact returns to its own anchor");
+        check(pad.move(40, 160, time + 10_000_000).equals(next), "new contact returns to its own anchor");
+    }
+
+    private static void touchpadContinuesOnlyRecentSwipesOnRelease() {
+        ControllerTouchpad pad = new ControllerTouchpad();
+        pad.start(0.4, 0.6, 70, 150, 1080, 1920, 0.8f, 0);
+        pad.move(82, 138, 16_000_000);
+        ScreenProjection.Point last = pad.move(94, 126, 32_000_000);
+        ScreenProjection.Point release = pad.release(80_000_000, 100);
+        check(release != null && release.x() > last.x() && release.y() < last.y(),
+                "fast diagonal release continues in the last motion direction");
+        check(Math.hypot((release.x() - last.x()) * 1080, (release.y() - last.y()) * 1920) <= 27.001,
+                "release travel is bounded");
+        check(pad.release(100_000_000, 100) == null, "hold before release does not fling");
+
+        pad.move(83, 136, 48_000_000);
+        check(pad.release(56_000_000, 100) == null, "an abrupt reversal does not reuse the swipe velocity");
+        pad.start(0.5, 0.5, 70, 70, 1920, 1080, 0.25f, 0);
+        pad.move(74, 70, 25_000_000);
+        pad.move(75, 70, 50_000_000);
+        check(pad.release(55_000_000, 100) == null, "slow drag releases at the last touch point");
+        pad.start(0.5, 0.5, 70, 70, 1920, 1080, 0.8f, 100_000_000);
+        check(pad.release(115_000_000, 100) == null, "the next touch cannot inherit a previous swipe");
     }
 
     private static void controllerAim() {

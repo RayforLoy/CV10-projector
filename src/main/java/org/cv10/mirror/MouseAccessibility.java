@@ -19,7 +19,7 @@ public final class MouseAccessibility extends AccessibilityService {
     private final PointF position = new PointF();
     private final PointF desired = new PointF();
     private final PointF queuedStart = new PointF(), queuedEnd = new PointF();
-    private boolean busy, dragging, queued, queuedReleased;
+    private boolean busy, dragging, queued, queuedReleased, glidingRelease;
 
     @Override protected void onServiceConnected() { connected = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
@@ -51,8 +51,19 @@ public final class MouseAccessibility extends AccessibilityService {
     private void startDrag(float x, float y, float toX, float toY) {
         desired.set(toX, toY);
         dragging = true;
+        glidingRelease = false;
         position.set(toX, toY);
         send(new GestureDescription.StrokeDescription(path(x, y, toX, toY), 0, DRAG_SEGMENT_MS, true), true);
+    }
+
+    void endPadSwipe(int x, int y) {
+        if (queued) {
+            queuedEnd.set(x, y);
+        } else if (dragging) {
+            desired.set(x, y);
+            glidingRelease = true;
+        }
+        endDrag();
     }
 
     void endDrag() {
@@ -73,7 +84,10 @@ public final class MouseAccessibility extends AccessibilityService {
         if (dragging && !moved) return;
         Path segment = path(position.x, position.y, desired.x, desired.y);
         position.set(desired);
-        int duration = dragging ? DRAG_SEGMENT_MS : moved ? RELEASE_SEGMENT_MS : 1;
+        int duration = DRAG_SEGMENT_MS;
+        if (!dragging) {
+            duration = moved ? (glidingRelease ? ControllerTouchpad.RELEASE_MOTION_MS : RELEASE_SEGMENT_MS) : 1;
+        }
         send(stroke.continueStroke(segment, 0, duration, dragging), dragging);
     }
 
