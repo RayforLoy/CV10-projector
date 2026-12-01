@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.cv10.mirror;
+
+import android.graphics.SurfaceTexture;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+
+import java.nio.FloatBuffer;
+import java.util.function.Consumer;
+
+final class MirrorRenderer {
+    private static final String TAG = "Cv10MirrorRender";
+    private static final int STRIDE = 8 * Float.BYTES;
+    private static final String VERTEX = """
+        attribute vec2 panel, r, g, b;
+        uniform mat3 eyeToAnchor;
+        uniform float tangentSpan;
+        varying highp vec3 red, green, blue;
+
+        vec3 plane(vec2 lensUv) {
+            vec2 xy = (lensUv - 0.5) * vec2(tangentSpan, -tangentSpan);
+            vec3 ray = eyeToAnchor * vec3(xy, -1.0);
+            return vec3(ray.xy / vec2(tangentSpan, -tangentSpan), -ray.z);
+        }
+
+        void main() {
+            gl_Position = vec4(panel, 0.0, 1.0);
+            red = plane(r); green = plane(g); blue = plane(b);
+        }
+        """;
+    private static final String FRAGMENT = """
+        #extension GL_OES_EGL_image_external : require
+        precision highp float;
+        uniform samplerExternalOES phone;
+        uniform sampler2D compensationReadout;
+        uniform mat4 textureTransform;
+        uniform vec2 size, cursor;
+        uniform float eyeOffset;
+        uniform float cursorVisible, testEye;
+        uniform int calibrationPattern;
+        varying highp vec3 red, green, blue;
+
+        vec3 siemensStar(vec2 uv) {
+            vec2 p = uv - 0.5;
+            float radius = length(p);
+            if (radius > 0.42) return vec3(0.15);
+            if (radius < 0.025) return vec3(radius < 0.008 ? 0.95 : 0.03);
+            float spokes = cos(24.0 * atan(p.y, p.x));
+            float softness = min(0.9, 0.013 / radius);
+            return vec3(mix(0.03, 0.95, smoothstep(-softness, softness, spokes)));
+        }
+
+        vec3 ipdChart(vec2 uv) {
+            vec3 star = siemensStar(uv);
+            vec2 labelUv = (uv - vec2(0.365, 0.574)) / vec2(0.27, 0.0945);
+            if (any(lessThan(labelUv, vec2(0.0))) || any(greaterThan(labelUv, vec2(1.0)))) return star;
+            vec4 label = texture2D(compensationReadout, labelUv);
+            return star * (1.0 - label.a) + label.rgb;
+        }
+
+        vec3 paint(vec3 plane) {
+            if (plane.z <= 0.0001) return vec3(0.0);
+            vec2 uv = (plane.xy / plane.z - vec2(eyeOffset, 0.0)) / size + 0.5;
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+            if (calibrationPattern == 2) return ipdChart(uv);
+            if (calibrationPattern == 1) {
+                vec2 grid = abs(fract(uv * vec2(12.0, 8.0) + 0.5) - 0.5);
+                float line = 1.0 - smoothstep(0.012, 0.028, min(grid.x, grid.y));
+                vec2 p = (uv - vec2(0.5, 0.34)) * vec2(1.55, 1.0);
+                bool shaft = abs(p.x) < 0.016 && p.y > -0.09 && p.y < 0.16;
+                bool arrow = p.y >= -0.12 && p.y < -0.035 && abs(p.x) < (p.y + 0.12);
+                bool left = p.y > 0.21 && p.y < 0.36 && p.x > -0.048 && (p.x < -0.028 || (p.y > 0.34 && p.x < 0.045));
+                bool right = (p.x > -0.048 && p.x < -0.028 && p.y > 0.21 && p.y < 0.36)
+                    || (p.y > 0.21 && p.y < 0.30 && abs(length((p - vec2(-0.018, 0.255)) * vec2(1.0, 1.0)) - 0.04) < 0.009)
+                    || (p.y > 0.29 && p.y < 0.36 && abs(p.x - (p.y - 0.30)) < 0.012);
+                return shaft || arrow || (testEye < 0.5 ? left : right) ? vec3(1.0)
+                    : mix(testEye < 0.5 ? vec3(0.02, 0.15, 0.48) : vec3(0.48, 0.15, 0.02), vec3(0.86), line);
+            }
+            vec2 d = (uv - cursor) * size;
+            float distanceToCursor = length(d);
+            if (cursorVisible > 0.5 && distanceToCursor < 0.0085) {
+                return distanceToCursor < 0.0055 ? vec3(1.0, 0.94, 0.45) : vec3(0.06);
+            }
+            vec2 st = (textureTransform * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
+            return texture2D(phone, st).rgb;
+        }
+
+        void main() {
+            gl_FragColor = vec4(paint(red).r, paint(green).g, paint(blue).b, 1.0);
+        }
+        """;
+
+    private final HandlerThread thread = new HandlerThread("CV10 2D");
+    private final Handler work;
+    private final Handler callback;
+    private final Consumer<String> errors;
+    private final Stabilizer stabilizer = new Stabilizer();
+    private final CompensationReadout compensationReadout = new CompensationReadout();
+    private final float[] eyeOffsets = new float[2];
+    private final int[] mesh = new int[2];
+    private final float[] transform = new float[16];
+    private final float[] eyeToAnchorMatrix = new float[9];
+    private final Runnable tick = this::drawSafely;
+    private EGLDisplay egl = EGL14.EGL_NO_DISPLAY;
+    private EGLContext context = EGL14.EGL_NO_CONTEXT;
+    private EGLSurface pbuffer = EGL14.EGL_NO_SURFACE;
+    private EGLSurface window = EGL14.EGL_NO_SURFACE;
+    private EGLConfig config;
+    private SurfaceTexture texture;
+    private Surface capture;
+    private int textureId, program, sourceWidth = 1, sourceHeight = 1;
+    private int fit, eyeOffset, eyeToAnchor, cursor, cursorVisible, testEye, textureTransform, calibrationUniform;
+    private boolean dirty, latched, follow, pointer, failed;
+    private CalibrationPattern calibration = CalibrationPattern.NONE;
+    private float cursorX, cursorY, rate = 90;
+    private int compensationPixels, screenSize = Optics.DEFAULT_SCREEN_SIZE;
+    private long lastDrawMs, intervalStartMs, draws, latchedFrames;
+    private int outputWidth, outputHeight;
+    private volatile Stabilizer.Pose pose;
+    volatile double submitHz = -1;
+
+    MirrorRenderer(Handler callback, Consumer<String> errors) {
+        this.callback = callback;
+        this.errors = errors;
+        thread.start();
+        work = new Handler(thread.getLooper());
+    }
+
+    void prepare(int width, int height, Consumer<Surface> ready) {
+        work.post(() -> {
+            try {
+                initialize();
+                sourceWidth = width;
+                sourceHeight = height;
+                texture.setDefaultBufferSize(width, height);
+                callback.post(() -> ready.accept(capture));
+            } catch (RuntimeException error) {
+                fail(error);
+            }
+        });
+    }
+
+    void resize(int width, int height) {
+        work.post(() -> {
+            if (texture == null) return;
+            sourceWidth = width;
+            sourceHeight = height;
+            texture.setDefaultBufferSize(width, height);
+            requestDraw();
+        });
+    }
+
+    void output(Surface surface, int width, int height, float hz) {
+        work.post(() -> {
+            try {
+                if (context == EGL14.EGL_NO_CONTEXT) return;
+                current(pbuffer);
+                if (window != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglDestroySurface(egl, window);
+                    window = EGL14.EGL_NO_SURFACE;
+                }
+                if (surface != null && surface.isValid()) {
+                    window = EGL14.eglCreateWindowSurface(egl, config, surface, new int[]{EGL14.EGL_NONE}, 0);
+                    require(window != EGL14.EGL_NO_SURFACE, "外屏 EGL 表面创建失败");
+                    outputWidth = width;
+                    outputHeight = height;
+                    rate = hz > 1 ? hz : 90;
+                    current(window);
+                    EGL14.eglSwapInterval(egl, 1);
+                    requestDraw();
+                }
+            } catch (RuntimeException error) {
+                fail(error);
+            }
+        });
+    }
+
+    void options(boolean follow, CalibrationPattern calibration, int pixels, int screenSize, int returnSpeed) {
+        work.post(() -> {
+            if (this.follow != follow || this.calibration != calibration) stabilizer.recenter();
+            this.follow = follow;
+            this.calibration = calibration;
+            compensationPixels = Optics.clampCompensation(pixels);
+            for (int eye = 0; eye < eyeOffsets.length; eye++) {
+                eyeOffsets[eye] = Optics.compensationOffset(compensationPixels, eye);
+            }
+            this.screenSize = screenSize;
+            stabilizer.setReturnSpeed(returnSpeed);
+            requestDraw();
+        });
+    }
+
+    void outputRate(float hz) {
+        work.post(() -> {
+            rate = hz > 1 ? hz : 90;
+            work.removeCallbacks(tick);
+            requestDraw();
+        });
+    }
+
+    void cursor(boolean visible, float x, float y) {
+        work.post(() -> {
+            pointer = visible;
+            cursorX = x;
+            cursorY = y;
+            requestDraw();
+        });
+    }
+
+    void pose(Orientation orientation, long received) { pose = new Stabilizer.Pose(orientation, received); }
+    void recenter() { work.post(() -> { stabilizer.recenter(); requestDraw(); }); }
+
+    private void initialize() {
+        egl = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        require(EGL14.eglInitialize(egl, new int[1], 0, new int[1], 0), "EGL 初始化失败");
+        int[] attributes = {EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT | EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 0, EGL14.EGL_NONE};
+        EGLConfig[] configs = new EGLConfig[1];
+        int[] count = new int[1];
+        require(EGL14.eglChooseConfig(egl, attributes, 0, configs, 0, 1, count, 0) && count[0] == 1,
+                "找不到 EGL 配置");
+        config = configs[0];
+        context = EGL14.eglCreateContext(egl, config, EGL14.EGL_NO_CONTEXT,
+                new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+        pbuffer = EGL14.eglCreatePbufferSurface(egl, config,
+                new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+        current(pbuffer);
+
+        int vertex = shader(GLES20.GL_VERTEX_SHADER, VERTEX);
+        int fragment = shader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT);
+        program = GLES20.glCreateProgram();
+        GLES20.glAttachShader(program, vertex);
+        GLES20.glAttachShader(program, fragment);
+        String[] attributesByIndex = {"panel", "r", "g", "b"};
+        for (int i = 0; i < attributesByIndex.length; i++) GLES20.glBindAttribLocation(program, i, attributesByIndex[i]);
+        GLES20.glLinkProgram(program);
+        int[] linked = new int[1];
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
+        require(linked[0] == GLES20.GL_TRUE, "光学校正程序链接失败 " + GLES20.glGetProgramInfoLog(program));
+        GLES20.glDeleteShader(vertex);
+        GLES20.glDeleteShader(fragment);
+        GLES20.glUseProgram(program);
+        fit = uniform("size");
+        eyeOffset = uniform("eyeOffset");
+        eyeToAnchor = uniform("eyeToAnchor");
+        GLES20.glUniform1f(uniform("tangentSpan"), (float) (2 * Optics.HALF_FOV));
+        cursor = uniform("cursor");
+        cursorVisible = uniform("cursorVisible");
+        testEye = uniform("testEye");
+        calibrationUniform = uniform("calibrationPattern");
+        textureTransform = uniform("textureTransform");
+        GLES20.glUniform1i(uniform("compensationReadout"), CompensationReadout.TEXTURE_UNIT);
+
+        GLES20.glGenBuffers(2, mesh, 0);
+        for (int eye = 0; eye < mesh.length; eye++) {
+            FloatBuffer vertices = Optics.mesh(eye);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vertices.remaining() * Float.BYTES, vertices, GLES20.GL_STATIC_DRAW);
+        }
+        int[] name = new int[1];
+        GLES20.glGenTextures(1, name, 0);
+        textureId = name[0];
+        int target = GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
+        GLES20.glBindTexture(target, textureId);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        texture = new SurfaceTexture(textureId);
+        texture.setOnFrameAvailableListener(available -> {
+            dirty = true;
+            requestDraw();
+        }, work);
+        capture = new Surface(texture);
+        intervalStartMs = SystemClock.uptimeMillis();
+    }
+
+    private int uniform(String name) { return GLES20.glGetUniformLocation(program, name); }
+
+    private static int shader(int kind, String source) {
+        int name = GLES20.glCreateShader(kind);
+        GLES20.glShaderSource(name, source);
+        GLES20.glCompileShader(name);
+        int[] compiled = new int[1];
+        GLES20.glGetShaderiv(name, GLES20.GL_COMPILE_STATUS, compiled, 0);
+        require(compiled[0] == GLES20.GL_TRUE, "光学校正着色器编译失败 " + GLES20.glGetShaderInfoLog(name));
+        return name;
+    }
+
+    private void requestDraw() {
+        if (!failed && !work.hasCallbacks(tick)) {
+            long next = lastDrawMs + Math.max(1, Math.round(1000f / rate));
+            work.postAtTime(tick, next);
+        }
+    }
+
+    private void drawSafely() {
+        try {
+            draw();
+        } catch (RuntimeException error) {
+            fail(error);
+        }
+    }
+
+    private void draw() {
+        if (window == EGL14.EGL_NO_SURFACE && !dirty) return;
+        current(window == EGL14.EGL_NO_SURFACE ? pbuffer : window);
+        if (dirty) {
+            dirty = false;
+            texture.updateTexImage();
+            texture.getTransformMatrix(transform);
+            latched = true;
+            latchedFrames++;
+        }
+        if (window == EGL14.EGL_NO_SURFACE) return;
+        boolean test = calibration != CalibrationPattern.NONE;
+        if (!latched && !test) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            require(EGL14.eglSwapBuffers(egl, window), "外屏提交失败");
+            return;
+        }
+        lastDrawMs = SystemClock.uptimeMillis();
+        GLES20.glViewport(0, 0, outputWidth, outputHeight);
+        GLES20.glUniformMatrix4fv(textureTransform, 1, false, transform, 0);
+        float aspect = switch (calibration) {
+            case EYE_GRID -> 1.55f;
+            case SIEMENS_STAR -> 1f;
+            case NONE -> sourceWidth / (float) sourceHeight;
+        };
+        float extent = switch (calibration) {
+            case EYE_GRID -> Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE);
+            case SIEMENS_STAR -> 0.72f;
+            case NONE -> Optics.screenExtent(screenSize);
+        };
+        GLES20.glUniform2f(fit, extent * Math.min(1, aspect), extent * Math.min(1, 1 / aspect));
+        boolean worldFollow = follow && !test;
+        Orientation warp = worldFollow ? stabilizer.sample(pose, System.nanoTime()) : Orientation.IDENTITY;
+        warp.writeMatrix(eyeToAnchorMatrix);
+        GLES20.glUniformMatrix3fv(eyeToAnchor, 1, false, eyeToAnchorMatrix, 0);
+        GLES20.glUniform2f(cursor, cursorX, cursorY);
+        GLES20.glUniform1f(cursorVisible, pointer && !test ? 1 : 0);
+        GLES20.glUniform1i(calibrationUniform, calibration.shaderValue);
+        if (calibration == CalibrationPattern.SIEMENS_STAR) compensationReadout.update(compensationPixels);
+        for (int eye = 0; eye < mesh.length; eye++) {
+            GLES20.glUniform1f(eyeOffset, eyeOffsets[eye]);
+            GLES20.glUniform1f(testEye, eye);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
+            for (int attribute = 0; attribute < 4; attribute++) {
+                GLES20.glEnableVertexAttribArray(attribute);
+                GLES20.glVertexAttribPointer(attribute, 2, GLES20.GL_FLOAT, false, STRIDE, attribute * 2 * Float.BYTES);
+            }
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, Optics.VERTICES);
+        }
+        require(EGL14.eglSwapBuffers(egl, window), "外屏提交失败");
+        draws++;
+        if (lastDrawMs - intervalStartMs >= 5000) {
+            submitHz = 1000.0 * draws / (lastDrawMs - intervalStartMs);
+            Log.i(TAG, "submitted=" + draws + " captured=" + latchedFrames + " intervalMs=" + (lastDrawMs - intervalStartMs));
+            intervalStartMs = lastDrawMs;
+            draws = latchedFrames = 0;
+        }
+        if (worldFollow) requestDraw();
+    }
+
+    private void current(EGLSurface surface) {
+        require(EGL14.eglMakeCurrent(egl, surface, surface, context), "EGL 绑定失败");
+    }
+
+    private static void require(boolean ok, String message) {
+        if (!ok) throw new IllegalStateException(message + " (0x" + Integer.toHexString(EGL14.eglGetError()) + ")");
+    }
+
+    private void fail(RuntimeException error) {
+        if (failed) return;
+        failed = true;
+        Log.e(TAG, "Renderer", error);
+        callback.post(() -> errors.accept(error.getMessage()));
+    }
+
+    void close() {
+        work.removeCallbacksAndMessages(null);
+        work.post(() -> {
+            if (capture != null) capture.release();
+            if (texture != null) texture.release();
+            compensationReadout.close();
+            if (egl != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(egl, window);
+                if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(egl, pbuffer);
+                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(egl, context);
+                EGL14.eglTerminate(egl);
+                EGL14.eglReleaseThread();
+            }
+            thread.quitSafely();
+        });
+    }
+}

@@ -1,0 +1,6 @@
+capture,ipd_mm,camera_dx_pixels,camera_dy_pixels,peak_correlation
+55,55,0,0,1.0
+71,71,-12,0,0.9964
+80,80,-18,0,0.9948
+55-repeat,55,0,0,0.9971
+restored,64,-7,0,0.9969

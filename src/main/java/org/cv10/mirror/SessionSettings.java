@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.cv10.mirror;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.ServiceConnection;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.provider.Settings;
+import android.util.Log;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.util.Locale;
+import java.util.Objects;
+
+import rikka.shizuku.Shizuku;
+
+final class SessionSettings {
+    private static final String TAG = "Cv10MirrorSettings";
+    private final Context app;
+    private final SharedPreferences journal;
+    private final Handler work;
+    private final Shizuku.UserServiceArgs refreshArgs, audioArgs;
+    private IMirrorRefresh refresh;
+    private ICv10AudioRoute audio;
+    private boolean refreshBound, audioBound;
+    private boolean session;
+    private int wear = Headset.UNKNOWN;
+    private String activeRate, activeAudio;
+    volatile String status = "";
+
+    SessionSettings(Context app) {
+        this.app = app;
+        journal = app.getSharedPreferences("mirror_restore", Context.MODE_PRIVATE);
+        HandlerThread thread = new HandlerThread("CV10 settings");
+        thread.start();
+        work = new Handler(thread.getLooper());
+        refreshArgs = args(MirrorRefreshService.class, "mirror_refresh");
+        audioArgs = args(Cv10AudioRouteService.class, "mirror_audio");
+        Shizuku.addBinderReceivedListener(this::refresh);
+        Shizuku.addBinderDeadListener(() -> work.post(() -> {
+            refresh = null;
+            audio = null;
+            refreshBound = audioBound = false;
+            reconcile();
+        }));
+        Shizuku.addRequestPermissionResultListener((code, result) -> refresh());
+        app.getSystemService(AudioManager.class).registerAudioDeviceCallback(new AudioDeviceCallback() {
+            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { reconcile(); }
+            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { reconcile(); }
+        }, work);
+        refresh();
+    }
+
+    private Shizuku.UserServiceArgs args(Class<?> type, String suffix) {
+        return new Shizuku.UserServiceArgs(new ComponentName(app, type))
+                .processNameSuffix(suffix).daemon(false).version(1);
+    }
+
+    private final ServiceConnection refreshConnection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            work.post(() -> { refresh = IMirrorRefresh.Stub.asInterface(service); reconcile(); });
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            work.post(() -> { refresh = null; refreshBound = false; });
+        }
+    };
+    private final ServiceConnection audioConnection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            work.post(() -> { audio = ICv10AudioRoute.Stub.asInterface(service); reconcile(); });
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            work.post(() -> { audio = null; audioBound = false; });
+        }
+    };
+
+    static boolean authorized() {
+        try {
+            return Shizuku.pingBinder() && Shizuku.getUid() == 2000
+                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    void session(boolean running) {
+        work.post(() -> {
+            session = running;
+            if (!running) wear = Headset.UNKNOWN;
+            reconcile();
+        });
+    }
+
+    void wear(int next) { work.post(() -> { wear = next; reconcile(); }); }
+    void refresh() { work.post(this::reconcile); }
+
+    private void reconcile() {
+        SharedPreferences options = MirrorApp.options(app);
+        String rate = session ? options.getString(MirrorApp.PHONE, "") : "";
+        String route = session && wear == Headset.WORN ? options.getString(MirrorApp.AUDIO, "") : "";
+        int brightness = session ? options.getInt(MirrorApp.BRIGHTNESS, -1) : -1;
+        boolean keepOn = session && options.getBoolean(MirrorApp.KEEP_ON, true);
+        StringBuilder problems = new StringBuilder();
+        try {
+            if (brightness >= 1) changeLocal(Settings.System.SCREEN_BRIGHTNESS_MODE, "0");
+            changeLocal(Settings.System.SCREEN_BRIGHTNESS, brightness >= 1 ? Integer.toString(brightness) : null);
+            if (brightness < 1) changeLocal(Settings.System.SCREEN_BRIGHTNESS_MODE, null);
+            String originalTimeout = originalLocal(Settings.System.SCREEN_OFF_TIMEOUT);
+            changeLocal(Settings.System.SCREEN_OFF_TIMEOUT, keepOn && timeoutLtFourHours(originalTimeout) ? "14400000" : null);
+        } catch (Exception error) {
+            Log.w(TAG, "Phone brightness/timeout", error);
+            problems.append("手机亮度或亮屏设置待授权／恢复 ");
+        }
+
+        boolean needRefresh = !rate.isEmpty() || journal.contains("rate");
+        boolean needAudio = !route.isEmpty() || journal.contains("audio");
+        boolean permitted = authorized();
+        if (permitted) {
+            if (needRefresh && !refreshBound) refreshBound = bind(refreshArgs, refreshConnection);
+            if (needAudio && !audioBound) audioBound = bind(audioArgs, audioConnection);
+        }
+        try {
+            if (refresh != null) changeRate(rate);
+            if (audio != null) changeAudio(route);
+        } catch (Exception error) {
+            Log.w(TAG, "Shizuku operation", error);
+            problems.append("高刷或音频设置未应用／待恢复 ");
+        }
+        if ((needRefresh && refresh == null) || (needAudio && audio == null)) {
+            problems.append(permitted ? "正在连接 Shizuku " : "高刷或音频设置等待 Shizuku ");
+        }
+        if (!session) {
+            if (!journal.contains("rate") && refreshBound) {
+                unbind(refreshArgs, refreshConnection);
+                refreshBound = false;
+                refresh = null;
+            }
+            if (!journal.contains("audio") && audioBound) {
+                unbind(audioArgs, audioConnection);
+                audioBound = false;
+                audio = null;
+            }
+        }
+        status = problems.toString().trim();
+    }
+
+    private boolean bind(Shizuku.UserServiceArgs args, ServiceConnection connection) {
+        try { Shizuku.bindUserService(args, connection); return true; }
+        catch (RuntimeException error) { Log.w(TAG, "Bind Shizuku", error); return false; }
+    }
+
+    private void unbind(Shizuku.UserServiceArgs args, ServiceConnection connection) {
+        try { Shizuku.unbindUserService(args, connection, true); }
+        catch (RuntimeException error) { Log.d(TAG, "Shizuku already disconnected", error); }
+    }
+
+    private static boolean timeoutLtFourHours(String value) {
+        if (value == null) return true;
+        try { return Long.parseLong(value) < 14400000L; }
+        catch (NumberFormatException ignored) { return true; }
+    }
+
+    private String originalLocal(String name) throws JSONException {
+        Change existing = read(name);
+        return existing == null ? Settings.System.getString(app.getContentResolver(), name) : existing.before();
+    }
+
+    private void changeLocal(String key, String wanted) throws JSONException {
+        Change saved = read(key);
+        if (saved == null && wanted == null) return;
+        if (!Settings.System.canWrite(app)) throw new IllegalStateException("WRITE_SETTINGS");
+        String current = Settings.System.getString(app.getContentResolver(), key);
+        if (saved != null) {
+            if (!Objects.equals(current, saved.after())) {
+                erase(key);
+                return;
+            }
+            if (Objects.equals(wanted, current)) return;
+            if (!Settings.System.putString(app.getContentResolver(), key, saved.before()))
+                throw new IllegalStateException("恢复 " + key + " 失败");
+            erase(key);
+            current = saved.before();
+        }
+        if (wanted != null && !wanted.equals(current)) {
+            remember(key, new Change(current, wanted));
+            if (!Settings.System.putString(app.getContentResolver(), key, wanted))
+                throw new IllegalStateException("设置 " + key + " 失败");
+        }
+    }
+
+    private void changeRate(String wanted) throws Exception {
+        Change saved = read("rate");
+        if (saved != null && !wanted.equals(activeRate)) {
+            String actual = refresh.readRate();
+            if (Objects.equals(actual, saved.after()) && !refresh.replaceRate(saved.after(), saved.before())) return;
+            erase("rate");
+        }
+        if (wanted.isEmpty() || wanted.equals(activeRate)) {
+            activeRate = wanted;
+            return;
+        }
+        String actual = refresh.readRate();
+        if (!wanted.equals(actual)) {
+            remember("rate", new Change(actual, wanted));
+            if (!refresh.replaceRate(actual, wanted)) throw new IllegalStateException("刷新率写入失败");
+            Log.i(TAG, "Phone refresh floor=" + wanted);
+        }
+        activeRate = wanted;
+    }
+
+    private void changeAudio(String wanted) throws Exception {
+        String saved = journal.getString("audio", null);
+        if (saved != null && !wanted.equals(activeAudio)) {
+            if (!audio.restore(saved)) throw new IllegalStateException("媒体路由待恢复");
+            erase("audio");
+        }
+        if (wanted.isEmpty() || wanted.equals(activeAudio)) {
+            activeAudio = wanted;
+            return;
+        }
+        AudioManager manager = app.getSystemService(AudioManager.class);
+        for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (!isGlassOutput(device)) continue;
+            String plan = audio.plan(device.getId(), wanted.equals("headset"));
+            if (plan == null) throw new IllegalStateException("眼镜音频路由不可用");
+            if (!plan.isEmpty()) {
+                if (!journal.edit().putString("audio", plan).commit()) throw new IllegalStateException("音频恢复日志写入失败");
+                if (!audio.apply(plan)) throw new IllegalStateException("应用媒体路由失败");
+            }
+            activeAudio = wanted;
+            Log.i(TAG, "Media route=" + wanted);
+            return;
+        }
+        throw new IllegalStateException("未找到眼镜 USB 音频");
+    }
+
+    static boolean isGlassOutput(AudioDeviceInfo device) {
+        int type = device.getType();
+        if (type != AudioDeviceInfo.TYPE_USB_HEADSET && type != AudioDeviceInfo.TYPE_USB_DEVICE
+                && type != AudioDeviceInfo.TYPE_USB_ACCESSORY) return false;
+        String name = String.valueOf(device.getProductName()).toLowerCase(Locale.ROOT);
+        return name.contains("huawei glass") || name.contains("huawei vr glass") || name.contains("cv10");
+    }
+
+    private record Change(String before, String after) {}
+
+    private Change read(String key) throws JSONException {
+        String value = journal.getString(key, null);
+        if (value == null) return null;
+        JSONObject json = new JSONObject(value);
+        return new Change(json.isNull("before") ? null : json.getString("before"), json.getString("after"));
+    }
+
+    private void remember(String key, Change change) throws JSONException {
+        JSONObject json = new JSONObject().put("before", change.before() == null ? JSONObject.NULL : change.before())
+                .put("after", change.after());
+        if (!journal.edit().putString(key, json.toString()).commit()) throw new IllegalStateException("恢复日志写入失败");
+    }
+
+    private void erase(String key) {
+        if (!journal.edit().remove(key).commit()) throw new IllegalStateException("恢复日志清理失败");
+    }
+}
