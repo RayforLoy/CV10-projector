@@ -22,6 +22,7 @@ public final class OpticsCheck {
         checkViewOptions();
         controllerButtonFlags();
         stationaryTouchDoesNotRepeatMovement();
+        triggerDragRequiresSustainedAimMotion();
         controllerAim();
         controllerAimAcrossLayouts();
         floatingStaysUntilRecentered();
@@ -34,7 +35,7 @@ public final class OpticsCheck {
         returnSpeedScalesTime();
         returnDelayStartsAfterMoving();
         smallMovementsDoNotRestartReturn();
-        System.out.println("CV10 optics, surround, follow, floating, controller aim and touchpad checks passed");
+        System.out.println("CV10 optics, surround, follow, floating, controller aim, touchpad and trigger checks passed");
     }
 
     private static void checkCompensation() {
@@ -130,6 +131,30 @@ public final class OpticsCheck {
             check(Cv10ControllerReport.decode(packet).buttons == mask,
                     "CF20 status flags preserve each physical button");
         }
+    }
+
+    private static void triggerDragRequiresSustainedAimMotion() {
+        TriggerDrag trigger = new TriggerDrag();
+        Orientation initial = Orientation.fromYawPitch(Math.toRadians(20), Math.toRadians(-5));
+        Orientation jitter = initial.times(Orientation.fromYawPitch(Math.toRadians(0.9), Math.toRadians(-1.1)));
+        Orientation deliberate = initial.times(Orientation.fromYawPitch(Math.toRadians(3), 0));
+        trigger.press(initial);
+        for (int time = 0; time <= 200; time += 10) {
+            check(!trigger.update(jitter, time, true), "mild trigger movement remains a click");
+        }
+        check(!trigger.update(initial.times(roll(15)), 210, true), "rolling the grip does not change the aim");
+        check(!trigger.update(deliberate, 220, true) && !trigger.update(jitter, 260, true),
+                "a brief bump does not start a drag");
+        check(!trigger.update(deliberate, 270, true) && !trigger.update(null, 310, true),
+                "invalid tracking breaks the sustained motion interval");
+        check(!trigger.update(deliberate, 320, false), "drag also needs screen movement past Android touch slop");
+        check(!trigger.update(deliberate, 330, true) && !trigger.update(deliberate, 374, true),
+                "drag waits for sustained motion");
+        check(trigger.update(deliberate, 375, true), "sustained aiming starts a drag");
+        check(trigger.update(initial, 390, false), "returning toward the start continues an active drag");
+        trigger.reset();
+        check(!trigger.active() && !trigger.dragging() && !trigger.update(deliberate, 400, true),
+                "releasing clears the trigger gesture");
     }
 
     private static void stationaryTouchDoesNotRepeatMovement() {
