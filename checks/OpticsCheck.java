@@ -21,6 +21,7 @@ public final class OpticsCheck {
         checkSurround();
         checkViewOptions();
         controllerButtonFlags();
+        stationaryTouchDoesNotRepeatMovement();
         controllerAim();
         controllerAimAcrossLayouts();
         floatingStaysUntilRecentered();
@@ -33,7 +34,7 @@ public final class OpticsCheck {
         returnSpeedScalesTime();
         returnDelayStartsAfterMoving();
         smallMovementsDoNotRestartReturn();
-        System.out.println("CV10 optics, surround, follow, floating and controller aim checks passed");
+        System.out.println("CV10 optics, surround, follow, floating, controller aim and touchpad checks passed");
     }
 
     private static void checkCompensation() {
@@ -129,6 +130,33 @@ public final class OpticsCheck {
             check(Cv10ControllerReport.decode(packet).buttons == mask,
                     "CF20 status flags preserve each physical button");
         }
+    }
+
+    private static void stationaryTouchDoesNotRepeatMovement() {
+        int position = 110;
+        for (int input = 111; input <= 140; input++) {
+            position = Cv10ControllerReport.stableTouchCoordinate(position, input);
+        }
+        check(position == 137, "slow touchpad motion passes through the noise band");
+        for (int repeat = 0; repeat < 500; repeat++) {
+            int held = Cv10ControllerReport.stableTouchCoordinate(position, 140);
+            check(held == position, "a fixed touchpad coordinate cannot repeat the earlier swipe");
+        }
+        position = Cv10ControllerReport.stableTouchCoordinate(position, 142);
+        check(position == 139, "residual movement after stopping is bounded by the sensor variation");
+        for (int repeat = 0; repeat < 500; repeat++) {
+            int held = Cv10ControllerReport.stableTouchCoordinate(position, 138 + repeat % 5);
+            check(held == position, "stationary sensor jitter cannot oscillate the touch point");
+        }
+        check(Cv10ControllerReport.stableTouchCoordinate(position, 128) == 131, "deliberate movement back can resume");
+
+        byte[] packet = new byte[Cv10ControllerReport.SIZE];
+        packet[15] = (byte) 240;
+        Cv10ControllerReport touch = Cv10ControllerReport.decode(packet);
+        check(touch.isTouched() && touch.buttons == 0 && touch.touchX == 240,
+                "touchpad contact without a physical button is still a touch");
+        packet[15] = 0;
+        check(!Cv10ControllerReport.decode(packet).isTouched(), "lifting the finger ends contact");
     }
 
     private static void controllerAim() {

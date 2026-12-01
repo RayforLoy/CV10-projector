@@ -182,20 +182,29 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     }
 
     private void dragPad(MouseAccessibility output, Cv10ControllerReport report) {
-        if (!padActive) {
+        boolean start = !padActive;
+        float previousX = x, previousY = y;
+        if (start) {
             padActive = true;
             triggerDown = dragging = false;
-            pressX = pixelX(x);
-            pressY = pixelY(y);
+            touchX = report.touchX;
+            touchY = report.touchY;
         } else {
-            double pixelsPerStep = Math.min(width, height) * padSpeed / 255.0;
-            double nextX = x + (report.touchX - touchX) * pixelsPerStep / width;
-            double nextY = y + (report.touchY - touchY) * pixelsPerStep / height;
-            show(new ScreenProjection.Point(nextX, nextY).bounded());
+            int nextTouchX = Cv10ControllerReport.stableTouchCoordinate(touchX, report.touchX);
+            int nextTouchY = Cv10ControllerReport.stableTouchCoordinate(touchY, report.touchY);
+            if (nextTouchX != touchX || nextTouchY != touchY) {
+                double pixelsPerStep = Math.min(width, height) * padSpeed / 255.0;
+                double nextX = x + (nextTouchX - touchX) * pixelsPerStep / width;
+                double nextY = y + (nextTouchY - touchY) * pixelsPerStep / height;
+                show(new ScreenProjection.Point(nextX, nextY).bounded());
+                touchX = nextTouchX;
+                touchY = nextTouchY;
+            }
         }
-        touchX = report.touchX;
-        touchY = report.touchY;
-        if (output != null) output.drag(pressX, pressY, pixelX(x), pixelY(y));
+        // If Android cancelled the stroke, resume from the current position on the next actual move.
+        if (output != null && (start || x != previousX || y != previousY)) {
+            output.drag(pixelX(previousX), pixelY(previousY), pixelX(x), pixelY(y));
+        }
     }
 
     private static void globalAction(int action) {

@@ -104,7 +104,7 @@ public final class MouseAccessibility extends AccessibilityService {
     private static Path path(float x, float y, float endX, float endY) {
         Path path = new Path();
         path.moveTo(x, y);
-        if (x == endX && y == endY) path.lineTo(x + 0.25f, y);
+        // A zero-length Android gesture path keeps the pointer down at the same point.
         path.lineTo(endX, endY);
         return path;
     }
