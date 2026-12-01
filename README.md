@@ -4,7 +4,9 @@
 
 独立 Android 应用，将手机整屏内容送到 HUAWEI VR Glass CV10。手机控制台采用竖屏，眼镜提供平面和环幕两种画面。两眼各自应用镜片畸变、RGB 色差、光心和面板方向校正。应用提供校准图、双眼水平补偿、固定居中、自动跟随和悬浮。
 
-从 v0.1.5 升级时，先卸载旧版，再安装 v0.1.6。v0.1.6 起使用新的 APK 签名，卸载会清除旧版的本地设置。
+发布 APK 支持 Android 14 及以上。APK 仅包含 Android 字节码与资源，同一安装包可用于 64 位 ARM（`arm64-v8a`）和 32 位 ARM（`armeabi-v7a`）。
+
+v0.1.7 可覆盖安装 v0.1.6。从 v0.1.5 升级时需先卸载旧版，因为 v0.1.6 起使用新的 APK 签名。卸载会清除旧版的本地设置。
 
 ## 使用
 
@@ -29,6 +31,8 @@
 .\gradlew.bat assembleDebug lintDebug
 Get-FileHash .\build\outputs\apk\debug\Cv10Mirror-debug.apk -Algorithm SHA256
 ```
+
+用 `assembleRelease lintRelease` 构建并检查发布包。发布前用与 v0.1.6 相同的证书签署 APK，并生成 `SHA256SUMS.txt`。
 
 主机侧可用 JDK 17 检查面板方向、补偿范围、横竖屏独立大小与高度偏移、环幕比例、双眼视差、逆投影、回正延迟、防抖阈值、悬浮、CF20 按键报告、绝对瞄准、触摸板静止过滤、边缘往返和扳机拖动判定。
 
