@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.hardware.display.DisplayManager;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -14,6 +15,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.Display;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -104,15 +106,16 @@ final class SessionSettings {
 
     private void reconcile() {
         SharedPreferences options = MirrorApp.options(app);
-        String rate = session ? options.getString(MirrorApp.PHONE, "") : "";
-        String audioChoice = options.getString(MirrorApp.AUDIO, "");
+        String rate = session ? MirrorApp.phoneRate(options, app.getSystemService(DisplayManager.class)
+                .getDisplay(Display.DEFAULT_DISPLAY)) : "";
+        String audioChoice = options.getString(MirrorApp.AUDIO, MirrorApp.DEFAULT_AUDIO);
         String route = "";
         if (audioChoice.equals("usb")) {
             if (glassOutput() != null) route = "headset";
         } else if (session && (wear == Headset.WORN || audioChoice.equals("speaker"))) {
             route = audioChoice;
         }
-        boolean touches = session && options.getBoolean(MirrorApp.SHOW_TOUCHES, false);
+        boolean touches = session && options.getBoolean(MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
         int brightness = session ? options.getInt(MirrorApp.BRIGHTNESS, -1) : -1;
         boolean keepOn = session && options.getBoolean(MirrorApp.KEEP_ON, true);
         StringBuilder problems = new StringBuilder();

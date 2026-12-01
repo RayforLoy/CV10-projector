@@ -4,6 +4,7 @@ package org.cv10.mirror;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.view.Display;
 
 public final class MirrorApp extends Application {
     static final String FOLLOW = "follow";
@@ -12,6 +13,8 @@ public final class MirrorApp extends Application {
     private static final String LEGACY_SCREEN_SIZE = "screenSize";
     static final String PORTRAIT_SIZE = "portraitSize";
     static final String LANDSCAPE_SIZE = "landscapeSize";
+    static final String PORTRAIT_HEIGHT_OFFSET = "portraitHeightOffset";
+    static final String LANDSCAPE_HEIGHT_OFFSET = "landscapeHeightOffset";
     static final String VIEW_DISTANCE = "viewDistance";
     static final String SHOW_TOUCHES = "showTouches";
     static final String SURROUND = "surround";
@@ -24,6 +27,14 @@ public final class MirrorApp extends Application {
     static final String KEEP_ON = "keepOn";
     static final String CF20 = "controllerAddress";
 
+    static final int DEFAULT_PORTRAIT_SIZE = 42;
+    static final int DEFAULT_LANDSCAPE_SIZE = 90;
+    static final int DEFAULT_COMPENSATION_PX = 2;
+    static final boolean DEFAULT_FOLLOW = true;
+    static final boolean DEFAULT_SURROUND = true;
+    static final boolean DEFAULT_SHOW_TOUCHES = true;
+    static final String DEFAULT_AUDIO = "usb";
+
     SessionSettings settings;
     Cv10UsbPermission usbPermission;
 
@@ -32,19 +43,32 @@ public final class MirrorApp extends Application {
     }
 
     static int screenSize(SharedPreferences options, String preference) {
-        int previous = options.getInt(LEGACY_SCREEN_SIZE, Optics.DEFAULT_SCREEN_SIZE);
-        return options.getInt(preference, previous);
+        int fallback = PORTRAIT_SIZE.equals(preference) ? DEFAULT_PORTRAIT_SIZE : DEFAULT_LANDSCAPE_SIZE;
+        return options.getInt(preference, options.getInt(LEGACY_SCREEN_SIZE, fallback));
+    }
+
+    static String phoneRate(SharedPreferences options, Display display) {
+        if (options.contains(PHONE)) return options.getString(PHONE, "");
+        if (display != null) {
+            Display.Mode current = display.getMode();
+            for (Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && Math.round(mode.getRefreshRate()) == 120) return "120.0";
+            }
+        }
+        return "";
     }
 
     static int compensationPixels(SharedPreferences options) {
-        return Optics.clampCompensation(options.getInt(COMPENSATION_PX, 0));
+        return Optics.clampCompensation(options.getInt(COMPENSATION_PX, DEFAULT_COMPENSATION_PX));
     }
 
     @Override public void onCreate() {
         super.onCreate();
         SharedPreferences options = options(this);
         int pixels = compensationPixels(options);
-        if (pixels != options.getInt(COMPENSATION_PX, 0)) {
+        if (pixels != options.getInt(COMPENSATION_PX, DEFAULT_COMPENSATION_PX)) {
             options.edit().putInt(COMPENSATION_PX, pixels).apply();
         }
         settings = new SessionSettings(this);

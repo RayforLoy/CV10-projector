@@ -103,6 +103,12 @@ public final class OpticsCheck {
                 "the captured source dimensions select the orientation's saved size");
         check(ScreenProjection.halfEyeSeparation(0) == 0 && ScreenProjection.halfEyeSeparation(17) == 0,
                 "original and unsupported distances leave calibration and legacy viewing unchanged");
+        check(close(ScreenProjection.verticalOffset(12, -26, 823, 1920), -0.12)
+                && close(ScreenProjection.verticalOffset(12, -26, 1920, 823), 0.26),
+                "height offset selects the saved orientation and raises the image for positive values");
+        check(close(ScreenProjection.verticalOffset(100, -100, 823, 1920), -0.30)
+                && close(ScreenProjection.verticalOffset(100, -100, 1920, 823), 0.30),
+                "height offset stays within the slider limits");
         float near = ScreenProjection.halfEyeSeparation(2);
         check(close(near, 0.016) && close(ScreenProjection.halfEyeSeparation(4), near / 2)
                 && close(ScreenProjection.halfEyeSeparation(8), near / 4),
@@ -177,36 +183,37 @@ public final class OpticsCheck {
     private static void returnSpeedScalesTime() {
         Stabilizer normal = new Stabilizer();
         normal.setReturnSpeed(100);
-        Stabilizer defaultSpeed = new Stabilizer();
+        Stabilizer slow = new Stabilizer();
+        slow.setReturnSpeed(50);
         long start = 1_000_000_000L;
         Orientation head = roll(40);
-        for (Stabilizer filter : new Stabilizer[]{normal, defaultSpeed}) {
+        for (Stabilizer filter : new Stabilizer[]{normal, slow}) {
             filter.setReturnDelay(180);
             sample(filter, Orientation.IDENTITY, start);
             sample(filter, head, start + 10_000_000L);
             sample(filter, head, start + 20_000_000L);
         }
         sample(normal, head, start + 197_500_000L);
-        sample(defaultSpeed, head, start + 195_000_000L);
+        sample(slow, head, start + 195_000_000L);
         double remaining = 0;
         long now = 0;
         for (int i = 0; i <= 200; i++) {
             now = start + 200_000_000L + i * 10_000_000L;
-            remaining = sample(defaultSpeed, head, now).angle();
+            remaining = sample(slow, head, now).angle();
             double normalAngle = sample(normal, head, start + 200_000_000L + i * 5_000_000L).angle();
-            check(close(remaining, normalAngle), "default catch-up takes twice as long");
+            check(close(remaining, normalAngle), "half speed takes twice as long");
         }
         check(remaining > Math.toRadians(5) && remaining < Math.toRadians(30), "return is in progress");
-        defaultSpeed.setReturnSpeed(200);
-        check(close(sample(defaultSpeed, head, now).angle(), remaining), "setting speed does not reset the anchor");
-        check(sample(defaultSpeed, head, now + 10_000_000L).angle() < remaining, "new speed applies during return");
+        slow.setReturnSpeed(200);
+        check(close(sample(slow, head, now).angle(), remaining), "setting speed does not reset the anchor");
+        check(sample(slow, head, now + 10_000_000L).angle() < remaining, "new speed applies during return");
     }
 
     private static void returnDelayStartsAfterMoving() {
         long start = 1_000_000_000L;
-        for (int requested : new int[]{-1, 450, 1250, 4000}) {
+        for (int requested : new int[]{Stabilizer.DEFAULT_RETURN_DELAY_MS, -1, 450, 1250, 4000}) {
             Stabilizer filter = new Stabilizer();
-            if (requested != 450) filter.setReturnDelay(requested);
+            if (requested != Stabilizer.DEFAULT_RETURN_DELAY_MS) filter.setReturnDelay(requested);
             long delay = Math.max(0, Math.min(3000, requested)) * 1_000_000L;
             sample(filter, Orientation.IDENTITY, start);
             Orientation turned = roll(40);

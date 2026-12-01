@@ -6,9 +6,9 @@ final class Stabilizer {
     record Pose(Orientation orientation, long receivedNs) {}
 
     static final int MIN_RETURN_SPEED = 25;
-    static final int DEFAULT_RETURN_SPEED = 50;
+    static final int DEFAULT_RETURN_SPEED = 143;
     static final int MAX_RETURN_SPEED = 200;
-    static final int DEFAULT_RETURN_DELAY_MS = 450;
+    static final int DEFAULT_RETURN_DELAY_MS = 0;
     static final int MAX_RETURN_DELAY_MS = 3000;
     private static final long POSE_TIMEOUT_NS = 250_000_000L;
     private static final double START_ANGLE = Math.toRadians(4);
@@ -65,7 +65,11 @@ final class Stabilizer {
         }
 
         Orientation head = pose.orientation();
-        if (anchor == null) anchor = head.times(eyeToAnchor.inverse()).normalized();
+        if (anchor == null) {
+            anchor = head.times(eyeToAnchor.inverse()).normalized();
+            // Reacquire the pose at the current displayed orientation before resuming return.
+            elapsed = 0;
+        }
         eyeToAnchor = anchor.inverse().times(head).normalized();
         if (previousPose != null && pose.receivedNs() > previousPose.receivedNs()) {
             double sampleSeconds = (pose.receivedNs() - previousPose.receivedNs()) * 1e-9;

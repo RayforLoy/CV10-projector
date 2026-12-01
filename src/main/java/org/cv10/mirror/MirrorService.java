@@ -57,7 +57,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         }
         switch (key) {
             case MirrorApp.FOLLOW, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
-                    MirrorApp.LANDSCAPE_SIZE, MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
+                    MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
+                    MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
                     MirrorApp.COMPENSATION_PX -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
             default -> applyOptions();
@@ -223,7 +224,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         if (headset == null && renderer != null && !ending) {
             headset = new Headset(usb, device, renderer,
                     wear -> main.post(() -> { if (!ending) settings.wear(wear); }),
-                    options.getBoolean(MirrorApp.FOLLOW, false) && calibration == CalibrationPattern.NONE);
+                    options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW)
+                            && calibration == CalibrationPattern.NONE);
         }
     }
 
@@ -319,12 +321,14 @@ public final class MirrorService extends Service implements DisplayManager.Displ
 
     private void applyPictureOptions() {
         if (renderer == null || ending) return;
-        boolean follow = options.getBoolean(MirrorApp.FOLLOW, false);
-        int angle = options.getBoolean(MirrorApp.SURROUND, false)
+        boolean follow = options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW);
+        int angle = options.getBoolean(MirrorApp.SURROUND, MirrorApp.DEFAULT_SURROUND)
                 ? options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE) : 0;
         renderer.options(follow, calibration, MirrorApp.compensationPixels(options),
                 MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
                 MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),
+                options.getInt(MirrorApp.PORTRAIT_HEIGHT_OFFSET, 0),
+                options.getInt(MirrorApp.LANDSCAPE_HEIGHT_OFFSET, 0),
                 angle, options.getInt(MirrorApp.VIEW_DISTANCE, 0),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));

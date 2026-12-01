@@ -93,12 +93,21 @@ public final class MainActivity extends Activity {
         section("画面");
         addProjectionModes();
         addScreenSize("竖屏画面大小", MirrorApp.PORTRAIT_SIZE);
+        SeekBar portraitOffset = addHeightOffset("竖屏高度偏移", MirrorApp.PORTRAIT_HEIGHT_OFFSET);
         addScreenSize("横屏画面大小", MirrorApp.LANDSCAPE_SIZE);
+        SeekBar landscapeOffset = addHeightOffset("横屏高度偏移", MirrorApp.LANDSCAPE_HEIGHT_OFFSET);
+        hint("正值向上，负值向下。");
+        button("高度偏移归零", () -> {
+            portraitOffset.setProgress(0);
+            landscapeOffset.setProgress(0);
+            options.edit().putInt(MirrorApp.PORTRAIT_HEIGHT_OFFSET, 0)
+                    .putInt(MirrorApp.LANDSCAPE_HEIGHT_OFFSET, 0).apply();
+        });
         button("虚拟距离", this::distanceChoices);
-        toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, false);
+        toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
 
-        expandableSection("跟随与回正", options.getBoolean(MirrorApp.FOLLOW, false));
-        toggle("跟随防抖", MirrorApp.FOLLOW, false);
+        expandableSection("跟随与回正", options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW));
+        toggle("跟随防抖", MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW);
         slider("回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
                 0, Stabilizer.MAX_RETURN_DELAY_MS, " ms",
                 selected -> options.edit().putInt(MirrorApp.RETURN_DELAY_MS, selected).apply());
@@ -205,7 +214,7 @@ public final class MainActivity extends Activity {
         modes.addView(surround, new RadioGroup.LayoutParams(0, -2, 1));
         body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
 
-        boolean curved = options.getBoolean(MirrorApp.SURROUND, false);
+        boolean curved = options.getBoolean(MirrorApp.SURROUND, MirrorApp.DEFAULT_SURROUND);
         modes.check(curved ? surround.getId() : flat.getId());
         LinearLayout parent = body;
         LinearLayout controls = stack();
@@ -215,7 +224,7 @@ public final class MainActivity extends Activity {
                 0, ScreenProjection.MAX_SURROUND_ANGLE, "°",
                 selected -> options.edit().putInt(MirrorApp.SURROUND_ANGLE, selected).apply());
         hint("角度越大，两侧越向你弯曲。0° 为平面。");
-        button("恢复 60°", () -> {
+        button("恢复 " + ScreenProjection.DEFAULT_SURROUND_ANGLE + "°", () -> {
             angle.setProgress(ScreenProjection.DEFAULT_SURROUND_ANGLE);
             options.edit().putInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE).apply();
         });
@@ -231,6 +240,12 @@ public final class MainActivity extends Activity {
     private void addScreenSize(String label, String preference) {
         slider(label, MirrorApp.screenSize(options, preference),
                 Optics.MIN_SCREEN_SIZE, Optics.MAX_SCREEN_SIZE, "%",
+                selected -> options.edit().putInt(preference, selected).apply());
+    }
+
+    private SeekBar addHeightOffset(String label, String preference) {
+        return slider(label, ScreenProjection.clampHeightOffset(options.getInt(preference, 0)),
+                -ScreenProjection.MAX_HEIGHT_OFFSET, ScreenProjection.MAX_HEIGHT_OFFSET, "%",
                 selected -> options.edit().putInt(preference, selected).apply());
     }
 
@@ -320,7 +335,7 @@ public final class MainActivity extends Activity {
             updateProjectionAction(sessionActive);
             statusDot(sessionActive);
         }
-        recenter.setEnabled(session != null && options.getBoolean(MirrorApp.FOLLOW, false));
+        recenter.setEnabled(session != null && options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW));
         CalibrationPattern pattern = session == null ? CalibrationPattern.NONE : session.calibration();
         updateText(test, pattern == CalibrationPattern.EYE_GRID ? "返回手机画面" : "双眼校准图");
         updateText(siemensStar, pattern == CalibrationPattern.SIEMENS_STAR ? "结束星图校准" : "西门子星图（瞳距校准）");
@@ -390,7 +405,7 @@ public final class MainActivity extends Activity {
         }
         choose("手机高刷（需要 Shizuku）",
                 values.stream().map(hz -> hz.isEmpty() ? "系统自动" : hz + " Hz").toArray(String[]::new),
-                values.indexOf(options.getString(MirrorApp.PHONE, "")),
+                values.indexOf(MirrorApp.phoneRate(options, phone)),
                 index -> options.edit().putString(MirrorApp.PHONE, values.get(index)).apply());
     }
 
@@ -399,7 +414,7 @@ public final class MainActivity extends Activity {
         choose("媒体输出（需要 Shizuku）",
                 new String[]{"保留系统路由", "连接时使用 CV10 USB 扬声器", "投屏时使用手机扬声器",
                         "佩戴后优先 CV10 USB 扬声器", "佩戴后由系统选择其他输出"},
-                values.indexOf(options.getString(MirrorApp.AUDIO, "")), index -> {
+                values.indexOf(options.getString(MirrorApp.AUDIO, MirrorApp.DEFAULT_AUDIO)), index -> {
                     options.edit().putString(MirrorApp.AUDIO, values.get(index)).apply();
                     if (MirrorService.running == null) ((MirrorApp) getApplication()).settings.refresh();
                 });

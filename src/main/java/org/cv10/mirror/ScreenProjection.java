@@ -4,8 +4,9 @@ package org.cv10.mirror;
 /** Fits a plane or a horizontal cylinder to the same view bounds. */
 record ScreenProjection(float width, float height, float halfAngle, float inverseRadius,
                         float curvedHeight, float edgeX) {
-    static final int DEFAULT_SURROUND_ANGLE = 60;
+    static final int DEFAULT_SURROUND_ANGLE = 26;
     static final int MAX_SURROUND_ANGLE = 90;
+    static final int MAX_HEIGHT_OFFSET = 30;
 
     static int clampAngle(int degrees) {
         return Math.max(0, Math.min(MAX_SURROUND_ANGLE, degrees));
@@ -13,6 +14,15 @@ record ScreenProjection(float width, float height, float halfAngle, float invers
 
     static float extent(int portraitSize, int landscapeSize, int width, int height) {
         return Optics.screenExtent(width > height ? landscapeSize : portraitSize);
+    }
+
+    static int clampHeightOffset(int percent) {
+        return Math.max(-MAX_HEIGHT_OFFSET, Math.min(MAX_HEIGHT_OFFSET, percent));
+    }
+
+    static float verticalOffset(int portrait, int landscape, int width, int height) {
+        // The shader uses y-down tangent coordinates. A positive control value raises the screen.
+        return -clampHeightOffset(width > height ? landscape : portrait) / 100f;
     }
 
     static float halfEyeSeparation(int distanceMeters) {
