@@ -66,6 +66,8 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         padSpeed = (float) Orientation.clamp(percent, MIN_PAD_SPEED, MAX_PAD_SPEED) / 100;
     }
 
+    void setTriggerAngleTenths(int tenths) { trigger.setAngleTenths(tenths); }
+
     @Override public void onReady(boolean ready) {
         if (closed) return;
         connected = ready;

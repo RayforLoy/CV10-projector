@@ -10,6 +10,7 @@ public final class MirrorApp extends Application {
     static final String FOLLOW = "follow";
     static final String HEAD_MODE = "headMode";
     static final String CF20_PAD_SPEED = "controllerPadSpeed";
+    static final String CF20_TRIGGER_ANGLE_TENTHS = "controllerTriggerAngleTenths";
 
     enum HeadMode { FIXED, FOLLOW, FLOATING }
 
@@ -52,6 +53,10 @@ public final class MirrorApp extends Application {
 
     static SharedPreferences options(Context context) {
         return context.getSharedPreferences("mirror_options", Context.MODE_PRIVATE);
+    }
+
+    static int triggerAngleTenths(SharedPreferences options) {
+        return TriggerDrag.clampAngleTenths(options.getInt(CF20_TRIGGER_ANGLE_TENTHS, TriggerDrag.DEFAULT_ANGLE_TENTHS));
     }
 
     static int screenSize(SharedPreferences options, String preference) {

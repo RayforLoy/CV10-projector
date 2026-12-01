@@ -1,6 +1,7 @@
 <resources>
     <string name="mouse_description">投屏时将 CF20 操作转成手机的触摸、返回和主页动作。</string>
     <string name="slider_value">%1$d%2$s</string>
+    <string name="slider_angle_value">%1$.1f°</string>
     <string name="head_mode">画面定位 · %1$s</string>
     <string name="shizuku_start">请在 Shizuku 中通过无线调试启动服务，也可使用下方的系统授权入口。</string>
     <string name="shizuku_disconnected">Shizuku 服务未连接</string>

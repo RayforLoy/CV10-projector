@@ -61,7 +61,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                     MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
                     MirrorApp.COMPENSATION_PX -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
-            case MirrorApp.CF20_PAD_SPEED -> applyPadSpeed();
+            case MirrorApp.CF20_PAD_SPEED, MirrorApp.CF20_TRIGGER_ANGLE_TENTHS -> applyMouseOptions();
             default -> applyOptions();
         }
     };
@@ -364,14 +364,16 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                 mouse.setCalibration(calibration != CalibrationPattern.NONE);
             }
         }
-        applyPadSpeed();
+        applyMouseOptions();
         if (headset != null) headset.setTracking(tracksHead());
         settings.refresh();
         attachDisplay();
     }
 
-    private void applyPadSpeed() {
-        if (mouse != null) mouse.setPadSpeed(options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED));
+    private void applyMouseOptions() {
+        if (mouse == null) return;
+        mouse.setPadSpeed(options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED));
+        mouse.setTriggerAngleTenths(MirrorApp.triggerAngleTenths(options));
     }
 
     private void updateMouseSource() {

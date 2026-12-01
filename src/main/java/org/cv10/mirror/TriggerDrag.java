@@ -3,12 +3,26 @@ package org.cv10.mirror;
 
 /** Distinguishes a click from a sustained change in the controller's pointing direction. */
 final class TriggerDrag {
-    private static final double DRAG_ANGLE_COSINE = Math.cos(Math.toRadians(2.0));
+    static final int MAX_ANGLE_TENTHS = 20;
+    static final int DEFAULT_ANGLE_TENTHS = MAX_ANGLE_TENTHS;
     private static final long MOTION_HOLD_MS = 45;
 
+    private double angleCosine = Math.cos(Math.toRadians(DEFAULT_ANGLE_TENTHS / 10.0));
     private Orientation pressedWith;
     private long outsideSinceMs = -1;
     private boolean dragging;
+
+    static int clampAngleTenths(int tenths) {
+        return Math.max(0, Math.min(MAX_ANGLE_TENTHS, tenths));
+    }
+
+    void setAngleTenths(int tenths) {
+        double nextCosine = Math.cos(Math.toRadians(clampAngleTenths(tenths) / 10.0));
+        if (angleCosine != nextCosine) {
+            angleCosine = nextCosine;
+            outsideSinceMs = -1;
+        }
+    }
 
     void press(Orientation pose) {
         reset();
@@ -32,12 +46,14 @@ final class TriggerDrag {
             return false;
         }
 
-        Orientation turn = pressedWith.inverse().times(pose);
-        // The forward vectors ignore roll around the pointing axis.
-        double cosine = 1 - 2 * (turn.x() * turn.x() + turn.y() * turn.y());
-        if (cosine >= DRAG_ANGLE_COSINE) {
-            outsideSinceMs = -1;
-            return false;
+        if (angleCosine < 1) {
+            Orientation turn = pressedWith.inverse().times(pose);
+            // The forward vectors ignore roll around the pointing axis.
+            double cosine = 1 - 2 * (turn.x() * turn.x() + turn.y() * turn.y());
+            if (cosine >= angleCosine) {
+                outsideSinceMs = -1;
+                return false;
+            }
         }
 
         if (outsideSinceMs < 0) outsideSinceMs = nowMs;

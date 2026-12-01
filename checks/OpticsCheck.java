@@ -23,6 +23,7 @@ public final class OpticsCheck {
         controllerButtonFlags();
         stationaryTouchDoesNotRepeatMovement();
         triggerDragRequiresSustainedAimMotion();
+        triggerDragUsesConfiguredAngle();
         controllerAim();
         controllerAimAcrossLayouts();
         floatingStaysUntilRecentered();
@@ -155,6 +156,30 @@ public final class OpticsCheck {
         trigger.reset();
         check(!trigger.active() && !trigger.dragging() && !trigger.update(deliberate, 400, true),
                 "releasing clears the trigger gesture");
+    }
+
+    private static void triggerDragUsesConfiguredAngle() {
+        check(TriggerDrag.clampAngleTenths(-1) == 0 && TriggerDrag.clampAngleTenths(25) == 20,
+                "configured trigger angle is bounded to 0–2 degrees");
+        TriggerDrag trigger = new TriggerDrag();
+        Orientation initial = Orientation.IDENTITY;
+        Orientation smallMove = Orientation.fromYawPitch(Math.toRadians(0.75), 0);
+
+        trigger.press(initial);
+        trigger.setAngleTenths(5);
+        check(!trigger.update(smallMove, 0, true), "configured angle still requires sustained motion");
+        check(trigger.update(smallMove, 45, true), "0.75 degrees clears a configured 0.5-degree threshold");
+        trigger.setAngleTenths(20);
+        check(trigger.update(initial, 60, false), "adjusting the setting preserves an active drag");
+
+        trigger.press(initial);
+        check(!trigger.update(smallMove, 80, true) && !trigger.update(smallMove, 130, true),
+                "the same motion remains below the 2-degree threshold");
+        trigger.setAngleTenths(0);
+        check(!trigger.update(initial, 140, true), "zero degrees retains the duration threshold");
+        check(!trigger.update(initial, 200, false), "zero degrees still requires Android touch slop");
+        check(!trigger.update(initial, 210, true) && trigger.update(initial, 255, true),
+                "zero degrees disables the angular threshold only");
     }
 
     private static void stationaryTouchDoesNotRepeatMovement() {

@@ -48,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.TreeSet;
 import java.util.function.IntConsumer;
+import java.util.function.IntFunction;
 
 import rikka.shizuku.Shizuku;
 
@@ -145,6 +146,9 @@ public final class MainActivity extends Activity {
         slider("触摸板速度", options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED),
                 ControllerMouse.MIN_PAD_SPEED, ControllerMouse.MAX_PAD_SPEED, "%",
                 selected -> options.edit().putInt(MirrorApp.CF20_PAD_SPEED, selected).apply());
+        slider("扳机拖动角度阈值", MirrorApp.triggerAngleTenths(options), 0, TriggerDrag.MAX_ANGLE_TENTHS,
+                tenths -> getString(R.string.slider_angle_value, tenths / 10.0),
+                tenths -> options.edit().putInt(MirrorApp.CF20_TRIGGER_ANGLE_TENTHS, tenths).apply());
         hint("触摸即按住，抬手松开。Home 短按回桌面，双击打开最近任务，短按后接长按重置手柄指向。");
         button("开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
@@ -637,6 +641,10 @@ public final class MainActivity extends Activity {
     }
 
     private SeekBar slider(String title, int current, int min, int max, String unit, IntConsumer changed) {
+        return slider(title, current, min, max, progress -> getString(R.string.slider_value, progress, unit), changed);
+    }
+
+    private SeekBar slider(String title, int current, int min, int max, IntFunction<String> format, IntConsumer changed) {
         LinearLayout field = new LinearLayout(this);
         field.setGravity(Gravity.CENTER_VERTICAL);
         field.setPadding(0, dp(8), 0, 0);
@@ -652,12 +660,12 @@ public final class MainActivity extends Activity {
         bar.setMin(min);
         bar.setMax(max);
         bar.setProgress(current);
-        value.setText(getString(R.string.slider_value, bar.getProgress(), unit));
+        value.setText(format.apply(bar.getProgress()));
         bar.setStateDescription(value.getText());
         bar.setContentDescription(title);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seek, int progress, boolean user) {
-                value.setText(getString(R.string.slider_value, progress, unit));
+                value.setText(format.apply(progress));
                 seek.setStateDescription(value.getText());
                 if (user) changed.accept(progress);
             }
