@@ -56,11 +56,12 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             return;
         }
         switch (key) {
-            case MirrorApp.FOLLOW, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
+            case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
                     MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
                     MirrorApp.COMPENSATION_PX -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
+            case MirrorApp.CF20_PAD_SPEED -> applyPadSpeed();
             default -> applyOptions();
         }
     };
@@ -223,10 +224,16 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     void startHeadset(UsbDevice device) {
         if (headset == null && renderer != null && !ending) {
             headset = new Headset(usb, device, renderer,
-                    wear -> main.post(() -> { if (!ending) settings.wear(wear); }),
-                    options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW)
-                            && calibration == CalibrationPattern.NONE);
+                    wear -> main.post(() -> wearChanged(wear)),
+                    tracksHead());
         }
+    }
+
+    private void wearChanged(int wear) {
+        if (ending) return;
+        settings.wear(wear);
+        if (wear == Headset.WORN && MirrorApp.headMode(options) == MirrorApp.HeadMode.FOLLOW
+                && calibration == CalibrationPattern.NONE) recenter();
     }
 
     static Display findGlasses(Context context) {
@@ -321,10 +328,10 @@ public final class MirrorService extends Service implements DisplayManager.Displ
 
     private void applyPictureOptions() {
         if (renderer == null || ending) return;
-        boolean follow = options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW);
+        MirrorApp.HeadMode mode = MirrorApp.headMode(options);
         int angle = options.getBoolean(MirrorApp.SURROUND, MirrorApp.DEFAULT_SURROUND)
                 ? options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE) : 0;
-        renderer.options(follow, calibration, MirrorApp.compensationPixels(options),
+        renderer.options(mode, calibration, MirrorApp.compensationPixels(options),
                 MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
                 MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),
                 options.getInt(MirrorApp.PORTRAIT_HEIGHT_OFFSET, 0),
@@ -332,8 +339,13 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                 angle, options.getInt(MirrorApp.VIEW_DISTANCE, 0),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));
-        if (headset != null) headset.setTracking(follow && calibration == CalibrationPattern.NONE);
+        if (headset != null) headset.setTracking(tracksHead());
         if (mouse != null) mouse.setCalibration(calibration != CalibrationPattern.NONE);
+    }
+
+    private boolean tracksHead() {
+        return calibration == CalibrationPattern.NONE &&
+                (mouse != null || MirrorApp.headMode(options) != MirrorApp.HeadMode.FIXED);
     }
 
     private void applyOptions() {
@@ -350,8 +362,14 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                 mouse.setCalibration(calibration != CalibrationPattern.NONE);
             }
         }
+        applyPadSpeed();
+        if (headset != null) headset.setTracking(tracksHead());
         settings.refresh();
         attachDisplay();
+    }
+
+    private void applyPadSpeed() {
+        if (mouse != null) mouse.setPadSpeed(options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED));
     }
 
     @Override public void onDisplayAdded(int id) { attachDisplay(); attachHeadset(Headset.find(usb)); }

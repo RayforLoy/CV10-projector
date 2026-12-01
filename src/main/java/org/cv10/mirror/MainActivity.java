@@ -52,12 +52,14 @@ import java.util.function.IntConsumer;
 import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
-    private static final int CAPTURE = 100, BLUETOOTH = 101, NOTIFICATIONS = 102, SHIZUKU = 103;
+    private static final int CAPTURE = 100, BLUETOOTH = 101, NOTIFICATIONS = 102, SHIZUKU = 103, BLUETOOTH_GRANT = 104;
+    private static final String[] HEAD_MODES = {"固定居中", "自动跟随", "悬浮"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences options;
     private LinearLayout column, body;
-    private TextView status, displayStatus, controller;
-    private Button start, recenter, test, siemensStar, requestUsb;
+    private TextView status, displayStatus, controller, permissionStatus;
+    private Button start, recenter, test, siemensStar, requestUsb, authorize, headMode;
+    private final Shizuku.OnRequestPermissionResultListener shizukuResult = this::shizukuResult;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
     private String controllerStatus;
@@ -72,6 +74,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         options = MirrorApp.options(this);
+        Shizuku.addRequestPermissionResultListener(shizukuResult);
         LinearLayout shell = stack();
         ScrollView scroll = new ScrollView(this);
         column = stack();
@@ -106,12 +109,13 @@ public final class MainActivity extends Activity {
         button("虚拟距离", this::distanceChoices);
         toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
 
-        expandableSection("跟随与回正", options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW));
-        toggle("跟随防抖", MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW);
+        expandableSection("跟随与回正", MirrorApp.headMode(options) != MirrorApp.HeadMode.FIXED);
+        addHeadMode();
+        hint("悬浮保持当前方向。用底部「重新居中」或长按 CF20 Home 回正。");
         slider("回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
                 0, Stabilizer.MAX_RETURN_DELAY_MS, " ms",
                 selected -> options.edit().putInt(MirrorApp.RETURN_DELAY_MS, selected).apply());
-        hint("视线偏离画面约 4° 并停稳后，开始回正前等待的时间。");
+        hint("自动跟随时，戴上眼镜立即回正。之后偏离画面约 4° 并停稳才开始计时。");
         slider("回正速度", options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 Stabilizer.MIN_RETURN_SPEED, Stabilizer.MAX_RETURN_SPEED, "%",
                 selected -> options.edit().putInt(MirrorApp.RETURN_SPEED, selected).apply());
@@ -138,10 +142,17 @@ public final class MainActivity extends Activity {
         button("搜索 CF20", this::scanControllers);
         button("手动填写蓝牙地址", this::editAddress);
         button("取消连接", () -> setAddress(""));
+        slider("触摸板速度", options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED),
+                ControllerMouse.MIN_PAD_SPEED, ControllerMouse.MAX_PAD_SPEED, "%",
+                selected -> options.edit().putInt(MirrorApp.CF20_PAD_SPEED, selected).apply());
+        hint("触摸即按住，抬手松开。短按 Home 回桌面，短按后接长按重置手柄指向。");
         button("开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
         expandableSection("系统授权", false);
-        button("授权 Shizuku 高刷、音频与触点", this::shizuku);
+        authorize = button("通过 Shizuku 一键授权", this::shizuku);
+        permissionStatus = hint("可开启附近设备、通知、修改系统设置、悬浮窗和 CV10 空鼠。");
+        button("授权附近设备", () -> requestPermissions(
+                new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, BLUETOOTH_GRANT));
         button("授权手机亮度与亮屏时间", () -> appSettings(Settings.ACTION_MANAGE_WRITE_SETTINGS));
         button("授权通知中的停止按钮", () -> {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -174,11 +185,22 @@ public final class MainActivity extends Activity {
         status.setCompoundDrawablePadding(dp(8));
         statusDot(false);
         displayStatus = hint("");
-        requestUsb = button("申请 CV10 USB 权限", () -> {
-            UsbDevice device = Headset.find(getSystemService(UsbManager.class));
-            ((MirrorApp) getApplication()).usbPermission.request(device);
-            refreshStatus();
-        });
+        requestUsb = button("申请 CV10 USB 权限", this::requestUsbPermission);
+    }
+
+    private void requestUsbPermission() {
+        UsbDevice device = Headset.find(getSystemService(UsbManager.class));
+        ((MirrorApp) getApplication()).usbPermission.request(device);
+        refreshStatus();
+    }
+
+    private void addHeadMode() {
+        headMode = button(getString(R.string.head_mode, HEAD_MODES[MirrorApp.headMode(options).ordinal()]), () ->
+                choose("画面定位", HEAD_MODES, MirrorApp.headMode(options).ordinal(), index -> {
+                    options.edit().putString(MirrorApp.HEAD_MODE, MirrorApp.HeadMode.values()[index].name()).apply();
+                    headMode.setText(getString(R.string.head_mode, HEAD_MODES[index]));
+                    refreshStatus();
+                }));
     }
 
     private void addActions(LinearLayout shell) {
@@ -303,6 +325,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuResult);
         stopScan();
         super.onDestroy();
     }
@@ -335,7 +358,7 @@ public final class MainActivity extends Activity {
             updateProjectionAction(sessionActive);
             statusDot(sessionActive);
         }
-        recenter.setEnabled(session != null && options.getBoolean(MirrorApp.FOLLOW, MirrorApp.DEFAULT_FOLLOW));
+        recenter.setEnabled(session != null && MirrorApp.headMode(options) != MirrorApp.HeadMode.FIXED);
         CalibrationPattern pattern = session == null ? CalibrationPattern.NONE : session.calibration();
         updateText(test, pattern == CalibrationPattern.EYE_GRID ? "返回手机画面" : "双眼校准图");
         updateText(siemensStar, pattern == CalibrationPattern.SIEMENS_STAR ? "结束星图校准" : "西门子星图（瞳距校准）");
@@ -444,15 +467,55 @@ public final class MainActivity extends Activity {
     private void shizuku() {
         try {
             if (SessionSettings.authorized()) {
-                message("无线调试 Shizuku 已授权");
+                grantPermissions();
             } else if (Shizuku.pingBinder() && Shizuku.getUid() == 2000) {
                 Shizuku.requestPermission(SHIZUKU);
             } else {
-                message("请先在 Shizuku 中通过无线调试启动服务。");
+                permissionStatus.setText(missingPermissions().isEmpty() ? R.string.permissions_retained : R.string.shizuku_start);
+                requestUsbPermission();
             }
         } catch (RuntimeException failure) {
-            message("Shizuku 服务未连接");
+            permissionStatus.setText(R.string.shizuku_disconnected);
         }
+    }
+
+    private void shizukuResult(int code, int result) {
+        if (code != SHIZUKU) return;
+        main.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (result == PackageManager.PERMISSION_GRANTED) grantPermissions();
+            else permissionStatus.setText(R.string.shizuku_denied);
+        });
+    }
+
+    private void grantPermissions() {
+        authorize.setEnabled(false);
+        permissionStatus.setText("正在设置权限…");
+        ((MirrorApp) getApplication()).settings.grantPermissions(result -> main.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            authorize.setEnabled(true);
+            if (MirrorService.running != null) MirrorService.running.reloadOptions();
+
+            ArrayList<String> missing = missingPermissions();
+            String statusText = result.isEmpty() ? "已检查系统授权。" : result + "。";
+            if (!missing.isEmpty()) statusText += "仍待开启或连接：" + String.join("、", missing) + "。";
+            permissionStatus.setText(statusText);
+            requestUsbPermission();
+        }, 700));
+    }
+
+    private ArrayList<String> missingPermissions() {
+        ArrayList<String> missing = new ArrayList<>();
+        if (!Cv10ControllerLink.canConnect(this) || !granted(Manifest.permission.BLUETOOTH_SCAN)) missing.add("附近设备");
+        if (!granted(Manifest.permission.POST_NOTIFICATIONS)) missing.add("通知");
+        if (!Settings.System.canWrite(this)) missing.add("修改系统设置");
+        if (!Settings.canDrawOverlays(this)) missing.add("悬浮窗");
+        if (MouseAccessibility.connected == null) missing.add("CV10 空鼠无障碍");
+        return missing;
+    }
+
+    private boolean granted(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void appSettings(String action) {
@@ -526,7 +589,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] grants) {
         super.onRequestPermissionsResult(request, names, grants);
-        if (request == BLUETOOTH && MirrorService.running != null) MirrorService.running.reloadOptions();
+        if ((request == BLUETOOTH || request == BLUETOOTH_GRANT) && MirrorService.running != null)
+            MirrorService.running.reloadOptions();
         if (request == BLUETOOTH && grants.length == 2 && grants[0] == PackageManager.PERMISSION_GRANTED
                 && grants[1] == PackageManager.PERMISSION_GRANTED) scanControllers();
     }

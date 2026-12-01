@@ -21,6 +21,8 @@ public final class OpticsCheck {
         checkSurround();
         checkViewOptions();
         controllerButtonFlags();
+        controllerAim();
+        floatingStaysUntilRecentered();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
 
@@ -30,7 +32,7 @@ public final class OpticsCheck {
         returnSpeedScalesTime();
         returnDelayStartsAfterMoving();
         smallMovementsDoNotRestartReturn();
-        System.out.println("CV10 optics, surround and follow checks passed");
+        System.out.println("CV10 optics, surround, follow, floating and controller aim checks passed");
     }
 
     private static void checkCompensation() {
@@ -126,6 +128,85 @@ public final class OpticsCheck {
             check(Cv10ControllerReport.decode(packet).buttons == mask,
                     "CF20 status flags preserve each physical button");
         }
+    }
+
+    private static void controllerAim() {
+        Orientation zero = Orientation.IDENTITY;
+        double angle = Math.toRadians(5);
+        for (float aspect : new float[]{0.4f, 1f, 2.5f}) {
+            ScreenProjection flat = ScreenProjection.fit(0.86f, aspect, 0);
+            ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0f, null, zero);
+            ControllerAim aim = new ControllerAim();
+            aim.update(plane, zero);
+            ScreenProjection.Point x = aim.update(plane, Orientation.fromYawPitch(-angle, 0));
+            ScreenProjection.Point y = aim.update(plane, Orientation.fromYawPitch(0, -angle));
+            double expected = Math.tan(angle) / (2 * Optics.HALF_FOV);
+            check(close((x.x() - 0.5) * flat.width(), expected) && close((y.y() - 0.5) * flat.height(), expected),
+                    "the same absolute horizontal and vertical angle has the same tangent displacement");
+            for (int curvature : new int[]{0, 1, 26, 90}) {
+                ScreenProjection screen = ScreenProjection.fit(0.65f, aspect, curvature);
+                for (float offset : new float[]{-0.3f, 0, 0.3f}) {
+                    ControllerAim.Frame frame = new ControllerAim.Frame(screen, offset, null, zero);
+                    aim.reset();
+                    aim.update(frame, screen.aimAt(new ScreenProjection.Point(0.5, 0.5), offset));
+                    for (ScreenProjection.Point point : new ScreenProjection.Point[]{
+                            new ScreenProjection.Point(0.08, 0.12), new ScreenProjection.Point(0.91, 0.9)}) {
+                        ScreenProjection.Point result = aim.update(frame, screen.aimAt(point, offset));
+                        check(close(result.x(), point.x()) && close(result.y(), point.y()),
+                                "the aim ray uses the same plane or cylinder with the current height offset");
+                    }
+                }
+            }
+        }
+
+        ScreenProjection flat = ScreenProjection.fit(0.8f, 1, 0);
+        ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0, zero, zero);
+        ControllerAim aim = new ControllerAim();
+        aim.update(plane, zero);
+        Orientation outside = Orientation.towards(Optics.TANGENT_SPAN * 0.8, Optics.TANGENT_SPAN * 0.4);
+        ScreenProjection.Point edge = aim.update(plane, outside);
+        check(aim.pastEdge() && close(edge.x(), 1) && close(edge.y(), 0.75), "freeze at diagonal exit");
+        check(aim.update(plane, Orientation.towards(-1, -1)).equals(edge) && aim.pastEdge(),
+                "outside motion must not slide the cursor along an edge");
+        check(aim.update(plane, Orientation.fromYawPitch(Math.PI, 0)).equals(edge) && aim.pastEdge(),
+                "a backward ray remains outside");
+        check(close(aim.update(plane, zero).x(), 0.5) && !aim.pastEdge(), "re-entry releases the cursor");
+
+        ScreenProjection.Point dragged = new ScreenProjection.Point(0.82, 0.2);
+        aim.padPosition(dragged);
+        ScreenProjection.Point resumed = aim.update(plane, outside);
+        check(close(resumed.x(), dragged.x()) && close(resumed.y(), dragged.y()),
+                "touchpad release preserves its final position when absolute aiming resumes");
+        aim.reset();
+        check(close(aim.update(plane, outside).x(), 0.5), "manual pointing reset centres the current hand direction");
+
+        aim.reset();
+        aim.update(plane, zero);
+        Orientation head = Orientation.fromYawPitch(angle, 0);
+        ControllerAim.Frame anchored = new ControllerAim.Frame(flat, 0, head, head);
+        check(close(aim.update(anchored, zero).x(), 0.5), "head rotation does not move a stationary hand on an anchored screen");
+    }
+
+    private static void floatingStaysUntilRecentered() {
+        Stabilizer filter = new Stabilizer();
+        long start = 1_000_000_000L;
+        Orientation initial = Orientation.fromYawPitch(Math.toRadians(12), Math.toRadians(-5));
+        Orientation offset = Orientation.fromYawPitch(Math.toRadians(43), Math.toRadians(7)).times(roll(25));
+        filter.sample(new Stabilizer.Pose(initial, start), start, false);
+        Orientation warp = filter.sample(new Stabilizer.Pose(offset, start + 10_000_000L), start + 10_000_000L, false);
+        check(close(Math.toDegrees(warp.yaw()), 31) && close(Math.toDegrees(warp.pitch()), 12)
+                && close(warp.roll(), 0), "floating follows only the yaw and pitch offsets");
+        for (int frame = 2; frame < 500; frame++) {
+            long now = start + frame * 10_000_000L;
+            check(filter.sample(new Stabilizer.Pose(offset, now), now, false).equals(warp),
+                    "floating ignores automatic return timing");
+        }
+        check(filter.sample(null, start + 6_000_000_000L, false).equals(warp),
+                "floating holds the previous display during an IMU gap");
+        filter.recenter();
+        long now = start + 6_010_000_000L;
+        check(close(filter.sample(new Stabilizer.Pose(offset, now), now, false).angle(), 0),
+                "floating recentres on the current gaze");
     }
 
     private static void rollFromFiveToFortyFive() {

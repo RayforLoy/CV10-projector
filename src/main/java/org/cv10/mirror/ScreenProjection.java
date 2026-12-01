@@ -4,6 +4,40 @@ package org.cv10.mirror;
 /** Fits a plane or a horizontal cylinder to the same view bounds. */
 record ScreenProjection(float width, float height, float halfAngle, float inverseRadius,
                         float curvedHeight, float edgeX) {
+    record Point(double x, double y) {
+        boolean inside() { return x >= 0 && x <= 1 && y >= 0 && y <= 1; }
+
+        Point bounded() {
+            return new Point(Orientation.clamp(x, 0, 1), Orientation.clamp(y, 0, 1));
+        }
+    }
+
+    // Same y-down tangent space and horizontal cylinder as the two eye shaders.
+    Point projectAim(double slopeX, double slopeY, float yOffset) {
+        if (halfAngle == 0) return new Point(0.5 + slopeX / width, 0.5 + (slopeY - yOffset) / height);
+        double boundedX = Orientation.clamp(slopeX, -edgeX, edgeX);
+        double radiusInverse = inverseRadius;
+        double x = boundedX * Optics.TANGENT_SPAN;
+        double c = radiusInverse * x * x;
+        double depthFromApex = -c / (1 + c + Math.sqrt(Math.max(0, 1 + (2 - radiusInverse) * c)));
+        double depth = 1 + depthFromApex;
+        double angle = Math.atan2(radiusInverse * x * depth, 1 + radiusInverse * depthFromApex);
+        double u = 0.5 + angle / (2 * halfAngle);
+        // Extend beyond the rim for exit detection without intersecting the back of the cylinder.
+        if (Math.abs(slopeX) >= edgeX) u = (slopeX > 0 ? 1 : 0) + (slopeX - boundedX) / width;
+        return new Point(u, 0.5 + (slopeY * depth - yOffset) / curvedHeight);
+    }
+
+    Orientation aimAt(Point uv, float yOffset) {
+        double tangentX = (uv.x() - 0.5) * width * Optics.TANGENT_SPAN;
+        double tangentY = ((uv.y() - 0.5) * height + yOffset) * Optics.TANGENT_SPAN;
+        if (halfAngle == 0) return Orientation.towards(tangentX, tangentY);
+        double angle = (uv.x() - 0.5) * 2 * halfAngle;
+        double depth = 1 - (1 - Math.cos(angle)) / inverseRadius;
+        return Orientation.towards(Math.sin(angle) / (inverseRadius * depth),
+                ((uv.y() - 0.5) * curvedHeight + yOffset) * Optics.TANGENT_SPAN / depth);
+    }
+
     static final int DEFAULT_SURROUND_ANGLE = 26;
     static final int MAX_SURROUND_ANGLE = 90;
     static final int MAX_HEIGHT_OFFSET = 30;

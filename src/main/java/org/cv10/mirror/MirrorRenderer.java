@@ -21,7 +21,7 @@ import java.util.function.Consumer;
 final class MirrorRenderer {
     private static final String TAG = "Cv10MirrorRender";
     private static final int STRIDE = 8 * Float.BYTES;
-    private static final float TANGENT_SPAN = (float) (2 * Optics.HALF_FOV);
+    private static final float TANGENT_SPAN = (float) Optics.TANGENT_SPAN;
     private static final String VERTEX = """
         attribute vec2 panel, r, g, b;
         uniform mat3 eyeToAnchor;
@@ -51,6 +51,7 @@ final class MirrorRenderer {
         uniform float eyeOffset, screenYOffset;
         uniform vec3 eyeOrigin; // horizontal and vertical in tangent units, forward in screen depths
         uniform float cursorVisible, testEye;
+        uniform vec2 cursorEffects;
         uniform int calibrationPattern;
         varying highp vec3 red, green, blue;
 
@@ -117,11 +118,17 @@ final class MirrorRenderer {
             // The cursor and tap coordinates share the captured image's UVs in both modes.
             vec2 d = (uv - cursor) * size;
             float distanceToCursor = length(d);
+            vec3 tint = cursorEffects.x > 0.5 ? vec3(1.0, 0.18, 0.18) : vec3(1.0, 0.94, 0.45);
             if (cursorVisible > 0.5 && distanceToCursor < 0.0085) {
-                return distanceToCursor < 0.0055 ? vec3(1.0, 0.94, 0.45) : vec3(0.06);
+                return distanceToCursor < 0.0055 ? tint : vec3(0.06);
             }
             vec2 st = (textureTransform * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
-            return texture2D(phone, st).rgb;
+            vec3 picture = texture2D(phone, st).rgb;
+            if (cursorVisible > 0.5 && cursorEffects.y > 0.5) {
+                float halo = 0.70 * (1.0 - smoothstep(0.0085, 0.028, distanceToCursor));
+                return mix(picture, tint, halo);
+            }
+            return picture;
         }
 
         void main() {
@@ -149,8 +156,9 @@ final class MirrorRenderer {
     private Surface capture;
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
     private int fit, surround, eyeOffset, eyeOrigin, eyeToAnchor, screenYOffset;
-    private int cursor, cursorVisible, testEye, textureTransform, calibrationUniform;
-    private boolean dirty, latched, follow, pointer, failed;
+    private int cursor, cursorVisible, cursorEffects, testEye, textureTransform, calibrationUniform;
+    private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed;
+    private MirrorApp.HeadMode headMode = MirrorApp.HeadMode.FIXED;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
     private float cursorX, cursorY, rate = 90;
     private int compensationPixels;
@@ -161,6 +169,7 @@ final class MirrorRenderer {
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
+    private volatile ControllerAim.Frame aimFrame;
     volatile double submitHz = -1;
 
     MirrorRenderer(Handler callback, Consumer<String> errors) {
@@ -179,6 +188,7 @@ final class MirrorRenderer {
                 sourceWidth = width;
                 sourceHeight = height;
                 screen = null;
+                aimFrame = null;
                 createCapture();
                 texture.setDefaultBufferSize(width, height);
                 Surface surface = capture;
@@ -193,6 +203,7 @@ final class MirrorRenderer {
     void output(Surface surface, int width, int height, float hz) {
         work.post(() -> {
             try {
+                aimFrame = null;
                 if (context == EGL14.EGL_NO_CONTEXT) return;
                 current(pbuffer);
                 if (window != EGL14.EGL_NO_SURFACE) {
@@ -215,16 +226,16 @@ final class MirrorRenderer {
         });
     }
 
-    void options(boolean follow, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
+    void options(MirrorApp.HeadMode headMode, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
                  int portraitHeightOffset, int landscapeHeightOffset, int surroundAngle, int distanceMeters,
                  int returnSpeed, int returnDelayMs) {
         work.post(() -> {
-            if (this.follow != follow || this.calibration != calibration) stabilizer.recenter();
+            if (this.headMode != headMode || this.calibration != calibration) stabilizer.recenter();
             if (this.calibration != calibration || this.portraitSize != portraitSize
                     || this.landscapeSize != landscapeSize || this.surroundAngle != surroundAngle) {
                 screen = null;
             }
-            this.follow = follow;
+            this.headMode = headMode;
             this.calibration = calibration;
             compensationPixels = Optics.clampCompensation(pixels);
             for (int eye = 0; eye < eyeOffsets.length; eye++) {
@@ -250,14 +261,18 @@ final class MirrorRenderer {
         });
     }
 
-    void cursor(boolean visible, float x, float y) {
+    void cursor(boolean visible, float x, float y, boolean edge, boolean pressed) {
         work.post(() -> {
             pointer = visible;
+            pointerAtEdge = edge;
+            pointerPressed = pressed;
             cursorX = x;
             cursorY = y;
             requestDraw();
         });
     }
+
+    ControllerAim.Frame aimFrame() { return aimFrame; }
 
     void pose(Orientation orientation, long received) { pose = new Stabilizer.Pose(orientation, received); }
     void recenter() { work.post(() -> { stabilizer.recenter(); requestDraw(); }); }
@@ -302,6 +317,7 @@ final class MirrorRenderer {
         GLES20.glUniform1f(uniform("tangentSpan"), TANGENT_SPAN);
         cursor = uniform("cursor");
         cursorVisible = uniform("cursorVisible");
+        cursorEffects = uniform("cursorEffects");
         testEye = uniform("testEye");
         calibrationUniform = uniform("calibrationPattern");
         textureTransform = uniform("textureTransform");
@@ -400,16 +416,22 @@ final class MirrorRenderer {
                         sourceWidth / (float) sourceHeight, surroundAngle);
             };
         }
-        GLES20.glUniform1f(screenYOffset, test ? 0 : ScreenProjection.verticalOffset(
-                portraitHeightOffset, landscapeHeightOffset, sourceWidth, sourceHeight));
+        float yOffset = test ? 0 : ScreenProjection.verticalOffset(
+                portraitHeightOffset, landscapeHeightOffset, sourceWidth, sourceHeight);
+        GLES20.glUniform1f(screenYOffset, yOffset);
         GLES20.glUniform2f(fit, screen.width(), screen.height());
         GLES20.glUniform4f(surround, screen.halfAngle(), screen.inverseRadius(), screen.curvedHeight(), screen.edgeX());
-        boolean worldFollow = follow && !test;
-        Orientation warp = worldFollow ? stabilizer.sample(pose, System.nanoTime()) : Orientation.IDENTITY;
+        boolean worldFollow = headMode != MirrorApp.HeadMode.FIXED && !test;
+        long now = System.nanoTime();
+        Stabilizer.Pose latest = pose;
+        Orientation warp = worldFollow ? stabilizer.sample(latest, now, headMode == MirrorApp.HeadMode.FOLLOW)
+                : Orientation.IDENTITY;
+        aimFrame = test ? null : new ControllerAim.Frame(screen, yOffset, Stabilizer.tracked(latest, now), warp);
         warp.writeMatrix(eyeToAnchorMatrix);
         GLES20.glUniformMatrix3fv(eyeToAnchor, 1, false, eyeToAnchorMatrix, 0);
         GLES20.glUniform2f(cursor, cursorX, cursorY);
         GLES20.glUniform1f(cursorVisible, pointer && !test ? 1 : 0);
+        GLES20.glUniform2f(cursorEffects, pointerAtEdge ? 1 : 0, pointerPressed ? 1 : 0);
         GLES20.glUniform1i(calibrationUniform, calibration.shaderValue);
         if (calibration == CalibrationPattern.SIEMENS_STAR) compensationReadout.update(compensationPixels);
         for (int eye = 0; eye < mesh.length; eye++) {
@@ -434,7 +456,7 @@ final class MirrorRenderer {
             intervalStartMs = lastDrawMs;
             draws = latchedFrames = 0;
         }
-        if (worldFollow) requestDraw();
+        if (worldFollow || (pointer && !test)) requestDraw();
     }
 
     private void current(EGLSurface surface) {

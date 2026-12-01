@@ -21,6 +21,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import rikka.shizuku.Shizuku;
 
@@ -34,6 +35,11 @@ final class SessionSettings {
     private IMirrorRefresh refresh;
     private ICv10AudioRoute audio;
     private boolean refreshBound, audioBound;
+    private Consumer<String> grantResult;
+    private final Runnable grantTimeout = () -> {
+        finishGrant("Shizuku 授权服务连接超时");
+        resetRefreshBinding();
+    };
     private boolean session, activeTouches;
     private int wear = Headset.UNKNOWN;
     private String activeRate, activeAudio;
@@ -45,13 +51,14 @@ final class SessionSettings {
         HandlerThread thread = new HandlerThread("CV10 settings");
         thread.start();
         work = new Handler(thread.getLooper());
-        refreshArgs = args(MirrorRefreshService.class, "mirror_refresh");
-        audioArgs = args(Cv10AudioRouteService.class, "mirror_audio");
+        refreshArgs = args(MirrorRefreshService.class, "mirror_refresh").version(3);
+        audioArgs = args(Cv10AudioRouteService.class, "mirror_audio").version(2);
         Shizuku.addBinderReceivedListener(this::refresh);
         Shizuku.addBinderDeadListener(() -> work.post(() -> {
             refresh = null;
             audio = null;
             refreshBound = audioBound = false;
+            finishGrant("Shizuku 服务已断开");
             reconcile();
         }));
         Shizuku.addRequestPermissionResultListener((code, result) -> refresh());
@@ -64,7 +71,7 @@ final class SessionSettings {
 
     private Shizuku.UserServiceArgs args(Class<?> type, String suffix) {
         return new Shizuku.UserServiceArgs(new ComponentName(app, type))
-                .processNameSuffix(suffix).daemon(false).version(2);
+                .processNameSuffix(suffix).daemon(false);
     }
 
     private final ServiceConnection refreshConnection = new ServiceConnection() {
@@ -104,6 +111,25 @@ final class SessionSettings {
     void wear(int next) { work.post(() -> { wear = next; reconcile(); }); }
     void refresh() { work.post(this::reconcile); }
 
+    void grantPermissions(Consumer<String> result) {
+        work.post(() -> {
+            if (grantResult != null) {
+                result.accept("已有授权正在处理");
+                return;
+            }
+            grantResult = result;
+            work.postDelayed(grantTimeout, 8000);
+            reconcile();
+        });
+    }
+
+    private void finishGrant(String result) {
+        Consumer<String> callback = grantResult;
+        grantResult = null;
+        work.removeCallbacks(grantTimeout);
+        if (callback != null) callback.accept(result);
+    }
+
     private void reconcile() {
         SharedPreferences options = MirrorApp.options(app);
         String rate = session ? MirrorApp.phoneRate(options, app.getSystemService(DisplayManager.class)
@@ -136,8 +162,22 @@ final class SessionSettings {
         boolean needAudio = !route.isEmpty() || journal.contains("audio");
         boolean permitted = authorized();
         if (permitted) {
-            if ((needRefresh || needTouches) && !refreshBound) refreshBound = bind(refreshArgs, refreshConnection);
+            if ((needRefresh || needTouches || grantResult != null) && !refreshBound) {
+                refreshBound = bind(refreshArgs, refreshConnection);
+            }
             if (needAudio && !audioBound) audioBound = bind(audioArgs, audioConnection);
+        }
+        if (grantResult != null) {
+            if (!permitted || !refreshBound) finishGrant("无法连接已授权的 Shizuku 服务");
+            else if (refresh != null) {
+                try {
+                    String failed = refresh.grantPermissions();
+                    finishGrant(failed.isEmpty() ? "" : "系统未接受：" + failed);
+                } catch (Exception error) {
+                    Log.w(TAG, "Grant app permissions", error);
+                    finishGrant("一键授权未完成，请检查系统授权或重试");
+                }
+            }
         }
         try {
             if (refresh != null) changeRate(rate);
@@ -159,10 +199,8 @@ final class SessionSettings {
             problems.append(permitted ? "正在连接 Shizuku " : "高刷或音频设置等待 Shizuku ");
         }
         if (!session) {
-            if (!journal.contains("rate") && !journal.contains(TOUCH_JOURNAL) && refreshBound) {
-                unbind(refreshArgs, refreshConnection);
-                refreshBound = false;
-                refresh = null;
+            if (grantResult == null && !journal.contains("rate") && !journal.contains(TOUCH_JOURNAL) && refreshBound) {
+                resetRefreshBinding();
             }
             if (route.isEmpty() && !journal.contains("audio") && audioBound) {
                 unbind(audioArgs, audioConnection);
@@ -171,6 +209,12 @@ final class SessionSettings {
             }
         }
         status = problems.toString().trim();
+    }
+
+    private void resetRefreshBinding() {
+        if (refreshBound) unbind(refreshArgs, refreshConnection);
+        refreshBound = false;
+        refresh = null;
     }
 
     private boolean bind(Shizuku.UserServiceArgs args, ServiceConnection connection) {

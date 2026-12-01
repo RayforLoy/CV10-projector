@@ -8,6 +8,18 @@ import android.view.Display;
 
 public final class MirrorApp extends Application {
     static final String FOLLOW = "follow";
+    static final String HEAD_MODE = "headMode";
+    static final String CF20_PAD_SPEED = "controllerPadSpeed";
+
+    enum HeadMode { FIXED, FOLLOW, FLOATING }
+
+    static HeadMode headMode(SharedPreferences options) {
+        String saved = options.getString(HEAD_MODE, "");
+        for (HeadMode mode : HeadMode.values()) {
+            if (mode.name().equals(saved)) return mode;
+        }
+        return options.getBoolean(FOLLOW, DEFAULT_FOLLOW) ? HeadMode.FOLLOW : HeadMode.FIXED;
+    }
     static final String RETURN_SPEED = "returnSpeed";
     static final String RETURN_DELAY_MS = "returnDelayMs";
     private static final String LEGACY_SCREEN_SIZE = "screenSize";

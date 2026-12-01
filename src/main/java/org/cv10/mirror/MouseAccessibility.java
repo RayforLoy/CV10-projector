@@ -16,11 +16,12 @@ public final class MouseAccessibility extends AccessibilityService {
     private GestureDescription.StrokeDescription stroke;
     private final PointF position = new PointF();
     private final PointF desired = new PointF();
-    private boolean busy, dragging;
+    private final PointF queuedStart = new PointF(), queuedEnd = new PointF();
+    private boolean busy, dragging, queued, queuedReleased;
 
     @Override protected void onServiceConnected() { connected = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
-    @Override public void onInterrupt() { endDrag(); }
+    @Override public void onInterrupt() { cancelDrag(); }
 
     @Override public void onDestroy() {
         if (connected == this) connected = null;
@@ -31,14 +32,21 @@ public final class MouseAccessibility extends AccessibilityService {
         if (!busy && stroke == null) send(new GestureDescription.StrokeDescription(path(x, y, x, y), 0, 36), false);
     }
 
-    void swipe(float x, float y, float xEnd, float yEnd) {
-        if (!busy && stroke == null) send(new GestureDescription.StrokeDescription(path(x, y, xEnd, yEnd), 0, 160), false);
+    void drag(float x, float y, float toX, float toY) {
+        if (dragging) {
+            desired.set(toX, toY);
+        } else if (busy || stroke != null) {
+            if (!queued || queuedReleased) queuedStart.set(x, y);
+            queued = true;
+            queuedReleased = false;
+            queuedEnd.set(toX, toY);
+        } else {
+            startDrag(x, y, toX, toY);
+        }
     }
 
-    void drag(float x, float y, float toX, float toY) {
+    private void startDrag(float x, float y, float toX, float toY) {
         desired.set(toX, toY);
-        if (dragging) return;
-        if (busy || stroke != null) return;
         dragging = true;
         position.set(toX, toY);
         send(new GestureDescription.StrokeDescription(path(x, y, toX, toY), 0, 44, true), true);
@@ -46,13 +54,18 @@ public final class MouseAccessibility extends AccessibilityService {
 
     void endDrag() {
         dragging = false;
+        if (queued) queuedReleased = true;
         if (!busy && stroke != null) continueDrag();
+    }
+
+    void cancelDrag() {
+        queued = false;
+        endDrag();
     }
 
     private void continueDrag() {
         if (stroke == null || busy) return;
-        float x = dragging ? desired.x : position.x;
-        float y = dragging ? desired.y : position.y;
+        float x = desired.x, y = desired.y;
         Path segment = path(position.x, position.y, x, y);
         position.set(x, y);
         send(stroke.continueStroke(segment, 0, dragging ? 48 : 18, dragging), dragging);
@@ -67,16 +80,25 @@ public final class MouseAccessibility extends AccessibilityService {
                 busy = false;
                 stroke = continues ? next : null;
                 if (stroke != null) continueDrag();
+                else startQueued();
             }
             @Override public void onCancelled(GestureDescription gesture) {
                 busy = dragging = false;
                 stroke = null;
+                startQueued();
             }
         }, main);
         if (!accepted) {
-            busy = dragging = false;
+            busy = dragging = queued = false;
             stroke = null;
         }
+    }
+
+    private void startQueued() {
+        if (!queued) return;
+        queued = false;
+        startDrag(queuedStart.x, queuedStart.y, queuedEnd.x, queuedEnd.y);
+        if (queuedReleased) endDrag();
     }
 
     private static Path path(float x, float y, float endX, float endY) {

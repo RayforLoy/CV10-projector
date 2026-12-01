@@ -14,6 +14,7 @@ final class Optics {
     static final int DEFAULT_SCREEN_SIZE = 86;
     static final int MAX_SCREEN_SIZE = 100;
     static final double HALF_FOV = Math.tan(Math.toRadians(47.5));
+    static final double TANGENT_SPAN = 2 * HALF_FOV;
     private static final double EYE_WIDTH_METERS = 0.0384;
     private static final double PIXEL_METERS = EYE_WIDTH_METERS / HEIGHT;
     static final int STEPS = 48;

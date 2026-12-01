@@ -51,11 +51,28 @@ final class Stabilizer {
         ease = 0;
     }
 
+    static Orientation tracked(Pose pose, long now) {
+        return pose != null && now - pose.receivedNs() <= POSE_TIMEOUT_NS ? pose.orientation() : null;
+    }
+
+    private Orientation floating(Pose pose, long now) {
+        Orientation head = tracked(pose, now);
+        if (head == null) return eyeToAnchor;
+        if (anchor == null) anchor = head;
+        return eyeToAnchor = Orientation.fromYawPitch(head.yaw() - anchor.yaw(), head.pitch() - anchor.pitch());
+    }
+
     /** Rotation from the current eye to the anchored screen, used for inverse UV projection. */
     Orientation sample(Pose pose, long now) {
+        return sample(pose, now, true);
+    }
+
+    Orientation sample(Pose pose, long now, boolean automatic) {
+        if (!automatic) return floating(pose, now);
         double elapsed = previousNs == 0 ? 0 : Orientation.clamp((now - previousNs) * 1e-9, 0, 0.1);
         previousNs = now;
-        if (pose == null || now - pose.receivedNs() > POSE_TIMEOUT_NS) {
+        Orientation head = tracked(pose, now);
+        if (head == null) {
             anchor = null;
             clearReturn();
             previousPose = null;
@@ -64,7 +81,6 @@ final class Stabilizer {
             return eyeToAnchor;
         }
 
-        Orientation head = pose.orientation();
         if (anchor == null) {
             anchor = head.times(eyeToAnchor.inverse()).normalized();
             // Reacquire the pose at the current displayed orientation before resuming return.
