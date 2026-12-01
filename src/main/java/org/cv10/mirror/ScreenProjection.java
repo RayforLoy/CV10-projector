@@ -11,6 +11,18 @@ record ScreenProjection(float width, float height, float halfAngle, float invers
         return Math.max(0, Math.min(MAX_SURROUND_ANGLE, degrees));
     }
 
+    static float extent(int portraitSize, int landscapeSize, int width, int height) {
+        return Optics.screenExtent(width > height ? landscapeSize : portraitSize);
+    }
+
+    static float halfEyeSeparation(int distanceMeters) {
+        // 64 mm nominal interpupillary distance, in units of the virtual screen's apex distance.
+        return switch (distanceMeters) {
+            case 2, 4, 8 -> 0.032f / distanceMeters;
+            default -> 0;
+        };
+    }
+
     static ScreenProjection fit(float extent, float aspect, int surroundAngle) {
         float width = extent * Math.min(1, aspect);
         float height = extent * Math.min(1, 1 / aspect);

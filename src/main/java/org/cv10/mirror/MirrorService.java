@@ -57,8 +57,10 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             return;
         }
         switch (key) {
-            case MirrorApp.FOLLOW, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.SCREEN_SIZE,
-                    MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE, MirrorApp.COMPENSATION_PX -> applyPictureOptions();
+            case MirrorApp.FOLLOW, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
+                    MirrorApp.LANDSCAPE_SIZE, MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
+                    MirrorApp.COMPENSATION_PX -> applyPictureOptions();
+            case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
             default -> applyOptions();
         }
     };
@@ -321,14 +323,20 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         return mouse == null ? "等待蓝牙授权" : mouse.status();
     }
 
+    private void applySessionSettings() {
+        if (!ending) settings.refresh();
+    }
+
     private void applyPictureOptions() {
         if (renderer == null || ending) return;
         boolean follow = options.getBoolean(MirrorApp.FOLLOW, false);
         int angle = options.getBoolean(MirrorApp.SURROUND, false)
                 ? options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE) : 0;
         renderer.options(follow, calibration, MirrorApp.compensationPixels(options),
-                options.getInt(MirrorApp.SCREEN_SIZE, Optics.DEFAULT_SCREEN_SIZE),
-                angle, options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
+                MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
+                MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),
+                angle, options.getInt(MirrorApp.VIEW_DISTANCE, 0),
+                options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));
         if (headset != null) headset.setTracking(follow && calibration == CalibrationPattern.NONE);
         if (mouse != null) mouse.setCalibration(calibration != CalibrationPattern.NONE);

@@ -24,6 +24,7 @@ import rikka.shizuku.Shizuku;
 
 final class SessionSettings {
     private static final String TAG = "Cv10MirrorSettings";
+    private static final String TOUCH_JOURNAL = "show_touches";
     private final Context app;
     private final SharedPreferences journal;
     private final Handler work;
@@ -31,7 +32,7 @@ final class SessionSettings {
     private IMirrorRefresh refresh;
     private ICv10AudioRoute audio;
     private boolean refreshBound, audioBound;
-    private boolean session;
+    private boolean session, activeTouches;
     private int wear = Headset.UNKNOWN;
     private String activeRate, activeAudio;
     volatile String status = "";
@@ -61,7 +62,7 @@ final class SessionSettings {
 
     private Shizuku.UserServiceArgs args(Class<?> type, String suffix) {
         return new Shizuku.UserServiceArgs(new ComponentName(app, type))
-                .processNameSuffix(suffix).daemon(false).version(1);
+                .processNameSuffix(suffix).daemon(false).version(2);
     }
 
     private final ServiceConnection refreshConnection = new ServiceConnection() {
@@ -104,7 +105,14 @@ final class SessionSettings {
     private void reconcile() {
         SharedPreferences options = MirrorApp.options(app);
         String rate = session ? options.getString(MirrorApp.PHONE, "") : "";
-        String route = session && wear == Headset.WORN ? options.getString(MirrorApp.AUDIO, "") : "";
+        String audioChoice = options.getString(MirrorApp.AUDIO, "");
+        String route = "";
+        if (audioChoice.equals("usb")) {
+            if (glassOutput() != null) route = "headset";
+        } else if (session && (wear == Headset.WORN || audioChoice.equals("speaker"))) {
+            route = audioChoice;
+        }
+        boolean touches = session && options.getBoolean(MirrorApp.SHOW_TOUCHES, false);
         int brightness = session ? options.getInt(MirrorApp.BRIGHTNESS, -1) : -1;
         boolean keepOn = session && options.getBoolean(MirrorApp.KEEP_ON, true);
         StringBuilder problems = new StringBuilder();
@@ -119,11 +127,13 @@ final class SessionSettings {
             problems.append("手机亮度或亮屏设置待授权／恢复 ");
         }
 
+        boolean needTouches = journal.contains(TOUCH_JOURNAL) || (touches
+                && !"1".equals(Settings.System.getString(app.getContentResolver(), TOUCH_JOURNAL)));
         boolean needRefresh = !rate.isEmpty() || journal.contains("rate");
         boolean needAudio = !route.isEmpty() || journal.contains("audio");
         boolean permitted = authorized();
         if (permitted) {
-            if (needRefresh && !refreshBound) refreshBound = bind(refreshArgs, refreshConnection);
+            if ((needRefresh || needTouches) && !refreshBound) refreshBound = bind(refreshArgs, refreshConnection);
             if (needAudio && !audioBound) audioBound = bind(audioArgs, audioConnection);
         }
         try {
@@ -133,16 +143,25 @@ final class SessionSettings {
             Log.w(TAG, "Shizuku operation", error);
             problems.append("高刷或音频设置未应用／待恢复 ");
         }
+        try {
+            if (refresh != null) changeTouches(touches);
+        } catch (Exception error) {
+            Log.w(TAG, "Touch markers", error);
+            problems.append("手机触点未应用／待恢复 ");
+        }
+        if (needTouches && refresh == null) {
+            problems.append(permitted ? "正在连接触点服务 " : "显示触点等待 Shizuku ");
+        }
         if ((needRefresh && refresh == null) || (needAudio && audio == null)) {
             problems.append(permitted ? "正在连接 Shizuku " : "高刷或音频设置等待 Shizuku ");
         }
         if (!session) {
-            if (!journal.contains("rate") && refreshBound) {
+            if (!journal.contains("rate") && !journal.contains(TOUCH_JOURNAL) && refreshBound) {
                 unbind(refreshArgs, refreshConnection);
                 refreshBound = false;
                 refresh = null;
             }
-            if (!journal.contains("audio") && audioBound) {
+            if (route.isEmpty() && !journal.contains("audio") && audioBound) {
                 unbind(audioArgs, audioConnection);
                 audioBound = false;
                 audio = null;
@@ -215,6 +234,25 @@ final class SessionSettings {
         activeRate = wanted;
     }
 
+    private void changeTouches(boolean wanted) throws Exception {
+        Change saved = read(TOUCH_JOURNAL);
+        if (wanted == activeTouches && (wanted || saved == null)) return;
+        String actual = refresh.readTouches();
+        if (saved != null) {
+            if (Objects.equals(actual, saved.after())) {
+                if (!refresh.replaceTouches(saved.after(), saved.before()))
+                    throw new IllegalStateException("系统触点待恢复");
+                actual = saved.before();
+            }
+            erase(TOUCH_JOURNAL);
+        }
+        if (wanted && !"1".equals(actual)) {
+            remember(TOUCH_JOURNAL, new Change(actual, "1"));
+            if (!refresh.replaceTouches(actual, "1")) throw new IllegalStateException("无法启用系统触点");
+        }
+        activeTouches = wanted;
+    }
+
     private void changeAudio(String wanted) throws Exception {
         String saved = journal.getString("audio", null);
         if (saved != null && !wanted.equals(activeAudio)) {
@@ -225,20 +263,28 @@ final class SessionSettings {
             activeAudio = wanted;
             return;
         }
+        String plan = wanted.equals("speaker") ? audio.planPhoneSpeaker() : planGlassAudio(wanted.equals("headset"));
+        if (plan == null) throw new IllegalStateException("媒体路由不可用");
+        if (!plan.isEmpty()) {
+            if (!journal.edit().putString("audio", plan).commit()) throw new IllegalStateException("音频恢复日志写入失败");
+            if (!audio.apply(plan)) throw new IllegalStateException("应用媒体路由失败");
+        }
+        activeAudio = wanted;
+        Log.i(TAG, "Media route=" + wanted);
+    }
+
+    private String planGlassAudio(boolean prefer) throws Exception {
+        AudioDeviceInfo device = glassOutput();
+        if (device == null) throw new IllegalStateException("未找到眼镜 USB 音频");
+        return audio.plan(device.getId(), prefer);
+    }
+
+    private AudioDeviceInfo glassOutput() {
         AudioManager manager = app.getSystemService(AudioManager.class);
         for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-            if (!isGlassOutput(device)) continue;
-            String plan = audio.plan(device.getId(), wanted.equals("headset"));
-            if (plan == null) throw new IllegalStateException("眼镜音频路由不可用");
-            if (!plan.isEmpty()) {
-                if (!journal.edit().putString("audio", plan).commit()) throw new IllegalStateException("音频恢复日志写入失败");
-                if (!audio.apply(plan)) throw new IllegalStateException("应用媒体路由失败");
-            }
-            activeAudio = wanted;
-            Log.i(TAG, "Media route=" + wanted);
-            return;
+            if (isGlassOutput(device)) return device;
         }
-        throw new IllegalStateException("未找到眼镜 USB 音频");
+        return null;
     }
 
     static boolean isGlassOutput(AudioDeviceInfo device) {

@@ -91,9 +91,10 @@ public final class MainActivity extends Activity {
 
         section("画面");
         addProjectionModes();
-        slider("画面大小", options.getInt(MirrorApp.SCREEN_SIZE, Optics.DEFAULT_SCREEN_SIZE),
-                Optics.MIN_SCREEN_SIZE, Optics.MAX_SCREEN_SIZE, "%",
-                selected -> options.edit().putInt(MirrorApp.SCREEN_SIZE, selected).apply());
+        addScreenSize("竖屏画面大小", MirrorApp.PORTRAIT_SIZE);
+        addScreenSize("横屏画面大小", MirrorApp.LANDSCAPE_SIZE);
+        button("虚拟距离", this::distanceChoices);
+        toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, false);
 
         expandableSection("跟随与回正", options.getBoolean(MirrorApp.FOLLOW, false));
         toggle("跟随防抖", MirrorApp.FOLLOW, false);
@@ -118,7 +119,7 @@ public final class MainActivity extends Activity {
         button("手机高刷", this::phoneChoices);
 
         expandableSection("声音与亮度", false);
-        button("佩戴后媒体输出", this::audioChoices);
+        button("媒体输出", this::audioChoices);
         button("投屏后手机亮度", this::brightnessChoices);
         toggle("投屏时延长亮屏时间", MirrorApp.KEEP_ON, true);
 
@@ -130,7 +131,7 @@ public final class MainActivity extends Activity {
         button("开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
         expandableSection("系统授权", false);
-        button("授权 Shizuku 高刷与音频", this::shizuku);
+        button("授权 Shizuku 高刷、音频与触点", this::shizuku);
         button("授权手机亮度与亮屏时间", () -> appSettings(Settings.ACTION_MANAGE_WRITE_SETTINGS));
         button("授权通知中的停止按钮", () -> {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -219,6 +220,19 @@ public final class MainActivity extends Activity {
             controls.setVisibility(checked ? View.VISIBLE : View.GONE);
             options.edit().putBoolean(MirrorApp.SURROUND, checked).apply();
         });
+    }
+
+    private void addScreenSize(String label, String preference) {
+        slider(label, MirrorApp.screenSize(options, preference),
+                Optics.MIN_SCREEN_SIZE, Optics.MAX_SCREEN_SIZE, "%",
+                selected -> options.edit().putInt(preference, selected).apply());
+    }
+
+    private void distanceChoices() {
+        var distances = java.util.List.of(0, 2, 4, 8);
+        choose("虚拟距离（双眼视差）", new String[]{"原始", "约 2 米", "约 4 米", "约 8 米"},
+                distances.indexOf(options.getInt(MirrorApp.VIEW_DISTANCE, 0)),
+                index -> options.edit().putInt(MirrorApp.VIEW_DISTANCE, distances.get(index)).apply());
     }
 
     private void statusDot(boolean active) {
@@ -368,10 +382,14 @@ public final class MainActivity extends Activity {
     }
 
     private void audioChoices() {
-        var values = java.util.List.of("", "headset", "exclude");
-        choose("佩戴后媒体输出（需要 Shizuku）", new String[]{"保留系统路由", "优先 CV10 扬声器", "由系统选择其他输出"},
-                values.indexOf(options.getString(MirrorApp.AUDIO, "")),
-                index -> options.edit().putString(MirrorApp.AUDIO, values.get(index)).apply());
+        var values = java.util.List.of("", "usb", "speaker", "headset", "exclude");
+        choose("媒体输出（需要 Shizuku）",
+                new String[]{"保留系统路由", "连接时使用 CV10 USB 扬声器", "投屏时使用手机扬声器",
+                        "佩戴后优先 CV10 USB 扬声器", "佩戴后由系统选择其他输出"},
+                values.indexOf(options.getString(MirrorApp.AUDIO, "")), index -> {
+                    options.edit().putString(MirrorApp.AUDIO, values.get(index)).apply();
+                    if (MirrorService.running == null) ((MirrorApp) getApplication()).settings.refresh();
+                });
     }
 
     private void brightnessChoices() {

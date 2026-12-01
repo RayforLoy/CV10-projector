@@ -19,6 +19,7 @@ public final class OpticsCheck {
         check(uv.get(0) == 0.5f && uv.get(1) < 0.5, "right optical center bias");
         checkCompensation();
         checkSurround();
+        checkViewOptions();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
 
@@ -93,6 +94,18 @@ public final class OpticsCheck {
                 }
             }
         }
+    }
+
+    private static void checkViewOptions() {
+        check(close(ScreenProjection.extent(63, 93, 823, 1920), 0.63)
+                && close(ScreenProjection.extent(63, 93, 1920, 823), 0.93),
+                "the captured source dimensions select the orientation's saved size");
+        check(ScreenProjection.halfEyeSeparation(0) == 0 && ScreenProjection.halfEyeSeparation(17) == 0,
+                "original and unsupported distances leave calibration and legacy viewing unchanged");
+        float near = ScreenProjection.halfEyeSeparation(2);
+        check(close(near, 0.016) && close(ScreenProjection.halfEyeSeparation(4), near / 2)
+                && close(ScreenProjection.halfEyeSeparation(8), near / 4),
+                "the same apparent size uses less binocular disparity at larger distances");
     }
 
     private static void rollFromFiveToFortyFive() {

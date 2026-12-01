@@ -9,7 +9,11 @@ public final class MirrorApp extends Application {
     static final String FOLLOW = "follow";
     static final String RETURN_SPEED = "returnSpeed";
     static final String RETURN_DELAY_MS = "returnDelayMs";
-    static final String SCREEN_SIZE = "screenSize";
+    private static final String LEGACY_SCREEN_SIZE = "screenSize";
+    static final String PORTRAIT_SIZE = "portraitSize";
+    static final String LANDSCAPE_SIZE = "landscapeSize";
+    static final String VIEW_DISTANCE = "viewDistance";
+    static final String SHOW_TOUCHES = "showTouches";
     static final String SURROUND = "surround";
     static final String SURROUND_ANGLE = "surroundAngle";
     static final String COMPENSATION_PX = "horizontalCompensationPx";
@@ -24,6 +28,11 @@ public final class MirrorApp extends Application {
 
     static SharedPreferences options(Context context) {
         return context.getSharedPreferences("mirror_options", Context.MODE_PRIVATE);
+    }
+
+    static int screenSize(SharedPreferences options, String preference) {
+        int previous = options.getInt(LEGACY_SCREEN_SIZE, Optics.DEFAULT_SCREEN_SIZE);
+        return options.getInt(preference, previous);
     }
 
     static int compensationPixels(SharedPreferences options) {

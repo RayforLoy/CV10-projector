@@ -21,6 +21,7 @@ import java.util.function.Consumer;
 final class MirrorRenderer {
     private static final String TAG = "Cv10MirrorRender";
     private static final int STRIDE = 8 * Float.BYTES;
+    private static final float TANGENT_SPAN = (float) (2 * Optics.HALF_FOV);
     private static final String VERTEX = """
         attribute vec2 panel, r, g, b;
         uniform mat3 eyeToAnchor;
@@ -48,6 +49,7 @@ final class MirrorRenderer {
         uniform vec4 surround; // half angle, inverse radius, height, horizontal view limit
         uniform float tangentSpan;
         uniform float eyeOffset;
+        uniform vec3 eyeOrigin; // horizontal and vertical in tangent units, forward in screen depths
         uniform float cursorVisible, testEye;
         uniform int calibrationPattern;
         varying highp vec3 red, green, blue;
@@ -73,18 +75,27 @@ final class MirrorRenderer {
         vec3 paint(vec3 ray) {
             if (ray.z <= 0.0001) return vec3(0.0);
             vec2 slope = ray.xy / ray.z - vec2(eyeOffset, 0.0);
+            vec2 apex = eyeOrigin.xy + slope * (1.0 - eyeOrigin.z);
             vec2 uv;
             if (surround.x > 0.0) {
-                if (abs(slope.x) > surround.w || abs(slope.y) > 0.5 * size.y) return vec3(0.0);
-                float x = slope.x * tangentSpan;
+                vec2 limit = vec2(surround.w, 0.5 * size.y);
+                float edgeDepth = surround.z / size.y;
+                limit += (abs(eyeOrigin.xy) + limit * abs(eyeOrigin.z)) / (edgeDepth - abs(eyeOrigin.z));
+                if (any(greaterThan(abs(slope), limit))) return vec3(0.0);
+
+                // Solve for the depth relative to the plane at the apex. This root stays stable as the arc flattens.
+                float x = apex.x * tangentSpan;
+                float dx = slope.x * tangentSpan;
                 float q = surround.y;
-                float bend = (2.0 - q) * x * x;
-                // Intersect the ray with the cylinder around its forward apex at depth 1.
-                float depth = (1.0 + bend / (1.0 + sqrt(max(0.0, 1.0 + q * bend)))) / (1.0 + x * x);
-                float angle = atan(q * x * depth, 1.0 + q * (depth - 1.0));
-                uv = vec2(angle / (2.0 * surround.x), slope.y * depth / surround.z) + 0.5;
+                float b = 1.0 + q * x * dx;
+                float c = q * x * x;
+                float discriminant = b * b - q * (1.0 + dx * dx) * c;
+                if (discriminant < 0.0) return vec3(0.0);
+                float depthFromApex = -c / (b + sqrt(discriminant));
+                float angle = atan(q * (x + dx * depthFromApex), 1.0 + q * depthFromApex);
+                uv = vec2(angle / (2.0 * surround.x), (apex.y + slope.y * depthFromApex) / surround.z) + 0.5;
             } else {
-                uv = slope / size + 0.5;
+                uv = apex / size + 0.5;
             }
             if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
             if (calibrationPattern == 2) return ipdChart(uv);
@@ -135,11 +146,13 @@ final class MirrorRenderer {
     private SurfaceTexture texture;
     private Surface capture;
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
-    private int fit, surround, eyeOffset, eyeToAnchor, cursor, cursorVisible, testEye, textureTransform, calibrationUniform;
+    private int fit, surround, eyeOffset, eyeOrigin, eyeToAnchor, cursor, cursorVisible, testEye, textureTransform, calibrationUniform;
     private boolean dirty, latched, follow, pointer, failed;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
     private float cursorX, cursorY, rate = 90;
-    private int compensationPixels, screenSize = Optics.DEFAULT_SCREEN_SIZE, surroundAngle;
+    private int compensationPixels, portraitSize = Optics.DEFAULT_SCREEN_SIZE, landscapeSize = Optics.DEFAULT_SCREEN_SIZE;
+    private int surroundAngle;
+    private float halfEyeSeparation;
     private ScreenProjection screen;
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;
     private int outputWidth, outputHeight;
@@ -198,11 +211,12 @@ final class MirrorRenderer {
         });
     }
 
-    void options(boolean follow, CalibrationPattern calibration, int pixels, int screenSize,
-                 int surroundAngle, int returnSpeed, int returnDelayMs) {
+    void options(boolean follow, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
+                 int surroundAngle, int distanceMeters, int returnSpeed, int returnDelayMs) {
         work.post(() -> {
             if (this.follow != follow || this.calibration != calibration) stabilizer.recenter();
-            if (this.calibration != calibration || this.screenSize != screenSize || this.surroundAngle != surroundAngle) {
+            if (this.calibration != calibration || this.portraitSize != portraitSize
+                    || this.landscapeSize != landscapeSize || this.surroundAngle != surroundAngle) {
                 screen = null;
             }
             this.follow = follow;
@@ -211,8 +225,10 @@ final class MirrorRenderer {
             for (int eye = 0; eye < eyeOffsets.length; eye++) {
                 eyeOffsets[eye] = Optics.compensationOffset(compensationPixels, eye);
             }
-            this.screenSize = screenSize;
+            this.portraitSize = portraitSize;
+            this.landscapeSize = landscapeSize;
             this.surroundAngle = surroundAngle;
+            halfEyeSeparation = ScreenProjection.halfEyeSeparation(distanceMeters);
             stabilizer.setReturnSpeed(returnSpeed);
             stabilizer.setReturnDelay(returnDelayMs);
             requestDraw();
@@ -273,8 +289,9 @@ final class MirrorRenderer {
         fit = uniform("size");
         surround = uniform("surround");
         eyeOffset = uniform("eyeOffset");
+        eyeOrigin = uniform("eyeOrigin");
         eyeToAnchor = uniform("eyeToAnchor");
-        GLES20.glUniform1f(uniform("tangentSpan"), (float) (2 * Optics.HALF_FOV));
+        GLES20.glUniform1f(uniform("tangentSpan"), TANGENT_SPAN);
         cursor = uniform("cursor");
         cursorVisible = uniform("cursorVisible");
         testEye = uniform("testEye");
@@ -371,7 +388,7 @@ final class MirrorRenderer {
             screen = switch (calibration) {
                 case EYE_GRID -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.55f, 0);
                 case SIEMENS_STAR -> ScreenProjection.fit(0.72f, 1f, 0);
-                case NONE -> ScreenProjection.fit(Optics.screenExtent(screenSize),
+                case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
                         sourceWidth / (float) sourceHeight, surroundAngle);
             };
         }
@@ -387,6 +404,10 @@ final class MirrorRenderer {
         if (calibration == CalibrationPattern.SIEMENS_STAR) compensationReadout.update(compensationPixels);
         for (int eye = 0; eye < mesh.length; eye++) {
             GLES20.glUniform1f(eyeOffset, eyeOffsets[eye]);
+            // The first matrix column rotates the horizontal eye separation into the anchor's frame.
+            float baseline = test ? 0 : (eye == 0 ? -halfEyeSeparation : halfEyeSeparation);
+            GLES20.glUniform3f(eyeOrigin, baseline * eyeToAnchorMatrix[0] / TANGENT_SPAN,
+                    -baseline * eyeToAnchorMatrix[1] / TANGENT_SPAN, -baseline * eyeToAnchorMatrix[2]);
             GLES20.glUniform1f(testEye, eye);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
             for (int attribute = 0; attribute < 4; attribute++) {
