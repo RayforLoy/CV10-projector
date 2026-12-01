@@ -11,7 +11,7 @@ import android.view.ViewConfiguration;
 
 final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseable {
     static final int MIN_PAD_SPEED = 25;
-    static final int DEFAULT_PAD_SPEED = 100;
+    static final int DEFAULT_PAD_SPEED = 80;
     static final int MAX_PAD_SPEED = 250;
     private static final int REPORT_TIMEOUT_MS = 400;
     private static final int HOME_COMBO_MS = 350;
@@ -22,6 +22,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private final AudioManager audio;
     private final Handler main;
     private final ControllerAim aim = new ControllerAim();
+    private final ControllerTouchpad touchpad = new ControllerTouchpad();
     private final TriggerDrag trigger = new TriggerDrag();
     private final int touchSlop;
     private final Runnable timeout = this::pauseInput;
@@ -32,10 +33,10 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private ScreenProjection.Point triggerPoint;
     private boolean lastPadTouched, suppressPad;
     private boolean closed, visible, calibrating, connected, cursorSent, lastEdge, lastPressed;
-    private int lastButtons, touchX, touchY;
+    private int lastButtons;
     private long lastReportMs;
     private float x = 0.5f, y = 0.5f, lastX, lastY;
-    private float padSpeed = 1;
+    private float padSpeed = DEFAULT_PAD_SPEED / 100f;
     private int width, height, rotation, captureGeneration;
     private Orientation controllerPose;
 
@@ -178,7 +179,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
             triggerEdge = aim.pastEdge();
         }
         if (trigger.active()) {
-            float pressX = pixelX(triggerPoint.x()), pressY = pixelY(triggerPoint.y());
+            int pressX = pixelX(triggerPoint.x()), pressY = pixelY(triggerPoint.y());
             if ((released & Cv10ControllerReport.TRIGGER) != 0) {
                 if (output != null) {
                     if (trigger.dragging()) output.endDrag();
@@ -189,12 +190,12 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
                 return;
             }
 
-            float toX = pixelX(pointing.x()), toY = pixelY(pointing.y());
+            int toX = pixelX(pointing.x()), toY = pixelY(pointing.y());
             boolean alreadyDragging = trigger.dragging();
             boolean drag = trigger.update(freshPose, lastReportMs, Math.hypot(toX - pressX, toY - pressY) > touchSlop);
             if (drag && output != null) {
-                float fromX = alreadyDragging ? pixelX(x) : pressX;
-                float fromY = alreadyDragging ? pixelY(y) : pressY;
+                int fromX = alreadyDragging ? pixelX(x) : pressX;
+                int fromY = alreadyDragging ? pixelY(y) : pressY;
                 if (fromX != toX || fromY != toY) output.drag(fromX, fromY, toX, toY);
             }
             show(drag ? pointing : triggerPoint);
@@ -207,27 +208,17 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
 
     private void dragPad(MouseAccessibility output, Cv10ControllerReport report) {
         boolean start = !padActive;
-        float previousX = x, previousY = y;
+        int previousX = pixelX(x), previousY = pixelY(y);
         if (start) {
             padActive = true;
             trigger.reset();
-            touchX = report.touchX;
-            touchY = report.touchY;
+            touchpad.start(x, y, report.touchX, report.touchY, width, height, padSpeed);
         } else {
-            int nextTouchX = Cv10ControllerReport.stableTouchCoordinate(touchX, report.touchX);
-            int nextTouchY = Cv10ControllerReport.stableTouchCoordinate(touchY, report.touchY);
-            if (nextTouchX != touchX || nextTouchY != touchY) {
-                double pixelsPerStep = Math.min(width, height) * padSpeed / 255.0;
-                double nextX = x + (nextTouchX - touchX) * pixelsPerStep / width;
-                double nextY = y + (nextTouchY - touchY) * pixelsPerStep / height;
-                show(new ScreenProjection.Point(nextX, nextY).bounded());
-                touchX = nextTouchX;
-                touchY = nextTouchY;
-            }
+            show(touchpad.move(report.touchX, report.touchY));
         }
-        // If Android cancelled the stroke, resume from the current position on the next actual move.
-        if (output != null && (start || x != previousX || y != previousY)) {
-            output.drag(pixelX(previousX), pixelY(previousY), pixelX(x), pixelY(y));
+        int nextX = pixelX(x), nextY = pixelY(y);
+        if (output != null && (start || nextX != previousX || nextY != previousY)) {
+            output.drag(previousX, previousY, nextX, nextY);
         }
     }
 
@@ -239,8 +230,8 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private void adjust(int direction) {
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
     }
-    private float pixelX(double value) { return (float) Math.min(width - 2, Math.max(1, value * width)); }
-    private float pixelY(double value) { return (float) Math.min(height - 2, Math.max(1, value * height)); }
+    private int pixelX(double value) { return (int) Math.round(Math.min(width - 2, Math.max(1, value * width))); }
+    private int pixelY(double value) { return (int) Math.round(Math.min(height - 2, Math.max(1, value * height))); }
 
     private void stopPointerGesture() {
         MouseAccessibility output = MouseAccessibility.connected;

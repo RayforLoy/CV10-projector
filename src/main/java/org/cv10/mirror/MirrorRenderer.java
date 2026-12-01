@@ -163,7 +163,9 @@ final class MirrorRenderer {
     private float cursorX, cursorY, rate = 90;
     private int compensationPixels;
     private int portraitSize = MirrorApp.DEFAULT_PORTRAIT_SIZE, landscapeSize = MirrorApp.DEFAULT_LANDSCAPE_SIZE;
-    private int portraitHeightOffset, landscapeHeightOffset, surroundAngle;
+    private int portraitHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
+    private int landscapeHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
+    private int surroundAngle;
     private float halfEyeSeparation;
     private ScreenProjection screen;
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;

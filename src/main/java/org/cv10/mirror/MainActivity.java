@@ -270,7 +270,7 @@ public final class MainActivity extends Activity {
     }
 
     private SeekBar addHeightOffset(String label, String preference) {
-        return slider(label, ScreenProjection.clampHeightOffset(options.getInt(preference, 0)),
+        return slider(label, MirrorApp.heightOffset(options, preference),
                 -ScreenProjection.MAX_HEIGHT_OFFSET, ScreenProjection.MAX_HEIGHT_OFFSET, "%",
                 selected -> options.edit().putInt(preference, selected).apply());
     }

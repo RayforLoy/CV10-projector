@@ -40,8 +40,9 @@ public final class MirrorApp extends Application {
     static final String KEEP_ON = "keepOn";
     static final String CF20 = "controllerAddress";
 
-    static final int DEFAULT_PORTRAIT_SIZE = 42;
+    static final int DEFAULT_PORTRAIT_SIZE = 47;
     static final int DEFAULT_LANDSCAPE_SIZE = 90;
+    static final int DEFAULT_HEIGHT_OFFSET = -6;
     static final int DEFAULT_COMPENSATION_PX = 2;
     static final boolean DEFAULT_FOLLOW = true;
     static final boolean DEFAULT_SURROUND = true;
@@ -62,6 +63,10 @@ public final class MirrorApp extends Application {
     static int screenSize(SharedPreferences options, String preference) {
         int fallback = PORTRAIT_SIZE.equals(preference) ? DEFAULT_PORTRAIT_SIZE : DEFAULT_LANDSCAPE_SIZE;
         return options.getInt(preference, options.getInt(LEGACY_SCREEN_SIZE, fallback));
+    }
+
+    static int heightOffset(SharedPreferences options, String preference) {
+        return ScreenProjection.clampHeightOffset(options.getInt(preference, DEFAULT_HEIGHT_OFFSET));
     }
 
     static String phoneRate(SharedPreferences options, Display display) {

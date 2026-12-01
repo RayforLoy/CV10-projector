@@ -10,7 +10,7 @@ final class Cv10ControllerReport {
     static final int VOLUME_UP = 0x08;
     static final int HOME = 0x10;
     static final int BACK = 0x20;
-    private static final int TOUCH_JITTER_RADIUS = 3;
+    static final int TOUCH_JITTER_RADIUS = 3;
     private static final int BUTTON_MASK = TRIGGER | CONFIRM | VOLUME_DOWN | VOLUME_UP | HOME | BACK;
 
     final int buttons;

@@ -6,7 +6,7 @@ final class Stabilizer {
     record Pose(Orientation orientation, long receivedNs) {}
 
     static final int MIN_RETURN_SPEED = 25;
-    static final int DEFAULT_RETURN_SPEED = 143;
+    static final int DEFAULT_RETURN_SPEED = 200;
     static final int MAX_RETURN_SPEED = 200;
     static final int DEFAULT_RETURN_DELAY_MS = 0;
     static final int MAX_RETURN_DELAY_MS = 3000;

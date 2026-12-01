@@ -11,6 +11,8 @@ import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 
 public final class MouseAccessibility extends AccessibilityService {
+    private static final int DRAG_SEGMENT_MS = 16;
+    private static final int RELEASE_SEGMENT_MS = 8;
     static MouseAccessibility connected;
     private final Handler main = new Handler(Looper.getMainLooper());
     private GestureDescription.StrokeDescription stroke;
@@ -32,9 +34,10 @@ public final class MouseAccessibility extends AccessibilityService {
         if (!busy && stroke == null) send(new GestureDescription.StrokeDescription(path(x, y, x, y), 0, 36), false);
     }
 
-    void drag(float x, float y, float toX, float toY) {
+    void drag(int x, int y, int toX, int toY) {
         if (dragging) {
             desired.set(toX, toY);
+            continueDrag();
         } else if (busy || stroke != null) {
             if (!queued || queuedReleased) queuedStart.set(x, y);
             queued = true;
@@ -49,7 +52,7 @@ public final class MouseAccessibility extends AccessibilityService {
         desired.set(toX, toY);
         dragging = true;
         position.set(toX, toY);
-        send(new GestureDescription.StrokeDescription(path(x, y, toX, toY), 0, 44, true), true);
+        send(new GestureDescription.StrokeDescription(path(x, y, toX, toY), 0, DRAG_SEGMENT_MS, true), true);
     }
 
     void endDrag() {
@@ -65,10 +68,13 @@ public final class MouseAccessibility extends AccessibilityService {
 
     private void continueDrag() {
         if (stroke == null || busy) return;
-        float x = desired.x, y = desired.y;
-        Path segment = path(position.x, position.y, x, y);
-        position.set(x, y);
-        send(stroke.continueStroke(segment, 0, dragging ? 48 : 18, dragging), dragging);
+        boolean moved = !desired.equals(position);
+        // Android rejects a stationary continuation with no up event.
+        if (dragging && !moved) return;
+        Path segment = path(position.x, position.y, desired.x, desired.y);
+        position.set(desired);
+        int duration = dragging ? DRAG_SEGMENT_MS : moved ? RELEASE_SEGMENT_MS : 1;
+        send(stroke.continueStroke(segment, 0, duration, dragging), dragging);
     }
 
     private void send(GestureDescription.StrokeDescription next, boolean continues) {
@@ -104,7 +110,6 @@ public final class MouseAccessibility extends AccessibilityService {
     private static Path path(float x, float y, float endX, float endY) {
         Path path = new Path();
         path.moveTo(x, y);
-        // A zero-length Android gesture path keeps the pointer down at the same point.
         path.lineTo(endX, endY);
         return path;
     }

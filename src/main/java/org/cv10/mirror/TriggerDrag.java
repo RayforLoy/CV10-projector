@@ -4,7 +4,7 @@ package org.cv10.mirror;
 /** Distinguishes a click from a sustained change in the controller's pointing direction. */
 final class TriggerDrag {
     static final int MAX_ANGLE_TENTHS = 20;
-    static final int DEFAULT_ANGLE_TENTHS = MAX_ANGLE_TENTHS;
+    static final int DEFAULT_ANGLE_TENTHS = 6;
     private static final long MOTION_HOLD_MS = 45;
 
     private double angleCosine = Math.cos(Math.toRadians(DEFAULT_ANGLE_TENTHS / 10.0));

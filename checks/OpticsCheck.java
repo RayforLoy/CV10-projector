@@ -22,6 +22,7 @@ public final class OpticsCheck {
         checkViewOptions();
         controllerButtonFlags();
         stationaryTouchDoesNotRepeatMovement();
+        touchpadReturnsToContactOriginAfterClipping();
         triggerDragRequiresSustainedAimMotion();
         triggerDragUsesConfiguredAngle();
         controllerAim();
@@ -136,6 +137,7 @@ public final class OpticsCheck {
 
     private static void triggerDragRequiresSustainedAimMotion() {
         TriggerDrag trigger = new TriggerDrag();
+        trigger.setAngleTenths(20);
         Orientation initial = Orientation.fromYawPitch(Math.toRadians(20), Math.toRadians(-5));
         Orientation jitter = initial.times(Orientation.fromYawPitch(Math.toRadians(0.9), Math.toRadians(-1.1)));
         Orientation deliberate = initial.times(Orientation.fromYawPitch(Math.toRadians(3), 0));
@@ -165,6 +167,7 @@ public final class OpticsCheck {
         Orientation initial = Orientation.IDENTITY;
         Orientation smallMove = Orientation.fromYawPitch(Math.toRadians(0.75), 0);
 
+        check(TriggerDrag.DEFAULT_ANGLE_TENTHS == 6, "the default trigger angle is 0.6 degrees");
         trigger.press(initial);
         trigger.setAngleTenths(5);
         check(!trigger.update(smallMove, 0, true), "configured angle still requires sustained motion");
@@ -207,6 +210,28 @@ public final class OpticsCheck {
                 "touchpad contact without a physical button is still a touch");
         packet[15] = 0;
         check(!Cv10ControllerReport.decode(packet).isTouched(), "lifting the finger ends contact");
+    }
+
+    private static void touchpadReturnsToContactOriginAfterClipping() {
+        ControllerTouchpad pad = new ControllerTouchpad();
+        ScreenProjection.Point origin = new ScreenProjection.Point(0.9, 0.1);
+        pad.start(origin.x(), origin.y(), 100, 130, 1920, 1080, 2.5f);
+        for (int repeated = 0; repeated < 100; repeated++) {
+            ScreenProjection.Point clipped = pad.move(230, 20);
+            check(clipped.x() == 1 && clipped.y() == 0, "large motion clips against both screen edges");
+            ScreenProjection.Point inside = pad.move(106, 124);
+            check(inside.x() > origin.x() && inside.x() < 1
+                    && inside.y() < origin.y() && inside.y() > 0, "reversing continues from the same anchor");
+            check(pad.move(100, 130).equals(origin), "repeated edge swipes leave no drift at the contact origin");
+            check(pad.move(102, 128).equals(origin), "contact jitter stays at the origin");
+        }
+
+        ScreenProjection.Point next = new ScreenProjection.Point(0.2, 0.7);
+        pad.start(next.x(), next.y(), 40, 160, 1080, 1920, 0.8f);
+        check(pad.move(40, 160).equals(next), "new portrait contact starts at the current aim");
+        ScreenProjection.Point moved = pad.move(90, 120);
+        check(moved.x() > next.x() && moved.y() < next.y(), "touch remains responsive after a layout change");
+        check(pad.move(40, 160).equals(next), "new contact returns to its own anchor");
     }
 
     private static void controllerAim() {

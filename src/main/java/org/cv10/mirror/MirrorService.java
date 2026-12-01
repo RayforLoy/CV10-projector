@@ -336,8 +336,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         renderer.options(mode, calibration, MirrorApp.compensationPixels(options),
                 MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
                 MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),
-                options.getInt(MirrorApp.PORTRAIT_HEIGHT_OFFSET, 0),
-                options.getInt(MirrorApp.LANDSCAPE_HEIGHT_OFFSET, 0),
+                MirrorApp.heightOffset(options, MirrorApp.PORTRAIT_HEIGHT_OFFSET),
+                MirrorApp.heightOffset(options, MirrorApp.LANDSCAPE_HEIGHT_OFFSET),
                 angle, options.getInt(MirrorApp.VIEW_DISTANCE, 0),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));
