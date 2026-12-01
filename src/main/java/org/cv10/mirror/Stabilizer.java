@@ -11,10 +11,12 @@ final class Stabilizer {
     static final int DEFAULT_RETURN_DELAY_MS = 450;
     static final int MAX_RETURN_DELAY_MS = 3000;
     private static final long POSE_TIMEOUT_NS = 250_000_000L;
-    private static final double DEAD_ZONE = Math.toRadians(0.75);
-    private static final double SETTLED = Math.toRadians(0.12);
-    private static final double MAX_SPEED = Math.toRadians(50);
+    private static final double START_ANGLE = Math.toRadians(4);
+    private static final double SETTLE_ANGLE = Math.toRadians(0.5);
+    private static final double MAX_ROTATION_SPEED = Math.toRadians(45);
     private static final double MOVING_SPEED = Math.toRadians(12);
+    private static final double RETURN_TIME_SECONDS = 0.60;
+    private static final double EASE_IN_SECONDS = 0.20;
 
     private Orientation anchor;
     private Orientation eyeToAnchor = Orientation.IDENTITY;
@@ -37,11 +39,16 @@ final class Stabilizer {
     void recenter() {
         anchor = null;
         eyeToAnchor = Orientation.IDENTITY;
-        previousNs = outsideSinceNs = 0;
-        returning = false;
-        ease = 0;
+        previousNs = 0;
+        clearReturn();
         previousPose = null;
         moving = false;
+    }
+
+    private void clearReturn() {
+        outsideSinceNs = 0;
+        returning = false;
+        ease = 0;
     }
 
     /** Rotation from the current eye to the anchored screen, used for inverse UV projection. */
@@ -50,9 +57,7 @@ final class Stabilizer {
         previousNs = now;
         if (pose == null || now - pose.receivedNs() > POSE_TIMEOUT_NS) {
             anchor = null;
-            outsideSinceNs = 0;
-            returning = false;
-            ease = 0;
+            clearReturn();
             previousPose = null;
             moving = false;
             eyeToAnchor = eyeToAnchor.interpolate(Orientation.IDENTITY, -Math.expm1(-elapsed / 0.20));
@@ -67,39 +72,28 @@ final class Stabilizer {
             moving = previousPose.orientation().inverse().times(head).angle() > MOVING_SPEED * sampleSeconds;
         }
         previousPose = pose;
-        if (moving) {
-            outsideSinceNs = 0;
-            returning = false;
-            ease = 0;
+        double angle = eyeToAnchor.angle();
+        if (moving || angle <= (returning ? SETTLE_ANGLE : START_ANGLE)) {
+            clearReturn();
             return eyeToAnchor;
         }
 
-        double angle = eyeToAnchor.angle();
         if (!returning) {
-            if (angle < DEAD_ZONE) {
-                outsideSinceNs = 0;
-            } else {
-                if (outsideSinceNs == 0) outsideSinceNs = now;
-                returning = now - outsideSinceNs >= returnDelayNs;
-            }
+            if (outsideSinceNs == 0) outsideSinceNs = now;
+            if (now - outsideSinceNs < returnDelayNs) return eyeToAnchor;
+            returning = true;
         }
-        if (returning) {
-            if (angle < SETTLED) {
-                anchor = head;
-                eyeToAnchor = Orientation.IDENTITY;
-                outsideSinceNs = 0;
-                returning = false;
-                ease = 0;
-            } else {
-                // Scale the return in time while leaving the initial stillness check in real time.
-                double returnElapsed = elapsed * returnSpeed;
-                ease += (1 - ease) * -Math.expm1(-returnElapsed / 0.20);
-                double speed = Math.min(1.0 / 0.90, MAX_SPEED / angle);
-                double fraction = -Math.expm1(-returnElapsed * speed * ease);
-                anchor = anchor.interpolate(head, fraction);
-                eyeToAnchor = anchor.inverse().times(head).normalized();
-            }
-        }
+
+        // Start gently, then close the remaining angle at a bounded speed.
+        double returnElapsed = elapsed * returnSpeed;
+        ease += (1 - ease) * -Math.expm1(-returnElapsed / EASE_IN_SECONDS);
+        double easedTime = returnElapsed * ease;
+        double scaledAngle = angle * -Math.expm1(-easedTime / RETURN_TIME_SECONDS);
+        double advance = Math.min(scaledAngle, MAX_ROTATION_SPEED * easedTime);
+        double remaining = angle - SETTLE_ANGLE;
+        anchor = anchor.interpolate(head, Math.min(advance, remaining) / angle);
+        eyeToAnchor = anchor.inverse().times(head).normalized();
+        if (advance >= remaining) clearReturn();
         return eyeToAnchor;
     }
 }

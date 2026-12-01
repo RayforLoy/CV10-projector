@@ -101,7 +101,7 @@ public final class MainActivity extends Activity {
         slider("回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
                 0, Stabilizer.MAX_RETURN_DELAY_MS, " ms",
                 selected -> options.edit().putInt(MirrorApp.RETURN_DELAY_MS, selected).apply());
-        hint("视线停稳后开始回正的等待时间。");
+        hint("视线偏离画面约 4° 并停稳后，开始回正前等待的时间。");
         slider("回正速度", options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 Stabilizer.MIN_RETURN_SPEED, Stabilizer.MAX_RETURN_SPEED, "%",
                 selected -> options.edit().putInt(MirrorApp.RETURN_SPEED, selected).apply());

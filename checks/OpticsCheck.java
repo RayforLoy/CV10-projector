@@ -28,11 +28,12 @@ public final class OpticsCheck {
         perspectiveAndTrackingLoss();
         returnSpeedScalesTime();
         returnDelayStartsAfterMoving();
+        smallMovementsDoNotRestartReturn();
         System.out.println("CV10 optics, surround and follow checks passed");
     }
 
     private static void checkCompensation() {
-        check(Optics.clampCompensation(-500) == -200 && Optics.clampCompensation(500) == 200,
+        check(Optics.clampCompensation(-200) == -100 && Optics.clampCompensation(200) == 100,
                 "pixel compensation stays within the slider limits");
         check(Optics.compensationOffset(-100, 0) > 0 && Optics.compensationOffset(-100, 1) < 0,
                 "negative compensation moves both centres inward");
@@ -41,12 +42,12 @@ public final class OpticsCheck {
         FloatBuffer mapped = FloatBuffer.allocate(2);
         double pixel = 1.0 / Optics.HEIGHT;
         for (int eye = 0; eye < 2; eye++) {
-            check(Optics.compensationOffset(-500, eye) == Optics.compensationOffset(-200, eye)
-                    && Optics.compensationOffset(500, eye) == Optics.compensationOffset(200, eye),
+            check(Optics.compensationOffset(-200, eye) == Optics.compensationOffset(-100, eye)
+                    && Optics.compensationOffset(200, eye) == Optics.compensationOffset(100, eye),
                     "legacy values are clamped at the optical mapping boundary");
             double centerU = eye == 0 ? 0.5 - pixel : 0.5;
             double centerV = eye == 1 ? 0.5 + pixel : 0.5;
-            for (int value : new int[]{-200, -1, 0, 100, 200}) {
+            for (int value : new int[]{-100, -1, 0, 1, 100}) {
                 mapped.clear();
                 double signedPixels = eye == 0 ? -value : value;
                 Optics.uv(mapped, eye, 1, centerU + signedPixels * pixel, centerV);
@@ -133,11 +134,11 @@ public final class OpticsCheck {
             correction = sample(filter, turned, now);
             double next = correction.angle();
             check(next <= previous + 1e-7, "return is monotonic for a fixed gaze");
-            check(previous - next < Math.toRadians(0.51), "return has no angular jump");
+            check(previous - next <= Math.toRadians(0.45) + 1e-7, "return respects the speed limit");
             if (i == 22) check(next > Math.toRadians(37), "return eases in after the hold");
             previous = next;
         }
-        check(previous < Math.toRadians(0.2), "sustained gaze returns to center");
+        check(close(previous, Math.toRadians(0.5)), "sustained gaze settles without an end snap");
         filter.recenter();
         check(close(sample(filter, turned, start).angle(), 0), "manual recenter");
     }
@@ -223,6 +224,29 @@ public final class OpticsCheck {
                         "selected delay holds the view after movement stops");
             }
             check(sample(filter, turned, still + delay).angle() < turned.angle(), "return starts at the selected delay");
+        }
+    }
+
+    private static void smallMovementsDoNotRestartReturn() {
+        Stabilizer filter = new Stabilizer();
+        filter.setReturnDelay(0);
+        filter.setReturnSpeed(100);
+        long now = 1_000_000_000L;
+        sample(filter, Orientation.IDENTITY, now);
+        for (int i = 0; i < 100; i++) {
+            now += 10_000_000L;
+            check(close(sample(filter, roll(3.9), now).angle(), Math.toRadians(3.9)),
+                    "a small off-centre look keeps the screen anchored");
+        }
+        for (int i = 0; i < 400; i++) {
+            now += 10_000_000L;
+            sample(filter, roll(5), now);
+        }
+        for (int i = 0; i < 100; i++) {
+            now += 10_000_000L;
+            double jitter = 0.05 * Math.sin(i * 0.2);
+            check(close(sample(filter, roll(5 + jitter), now).angle(), Math.toRadians(0.5 + jitter)),
+                    "small tracked jitter does not restart a completed return");
         }
     }
 

@@ -9,7 +9,7 @@ import java.nio.FloatBuffer;
 final class Optics {
     static final int WIDTH = 3200;
     static final int HEIGHT = 1600;
-    static final int MAX_COMPENSATION_PX = 200;
+    static final int MAX_COMPENSATION_PX = 100;
     static final int MIN_SCREEN_SIZE = 40;
     static final int DEFAULT_SCREEN_SIZE = 86;
     static final int MAX_SCREEN_SIZE = 100;
