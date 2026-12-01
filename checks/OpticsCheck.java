@@ -24,6 +24,7 @@ public final class OpticsCheck {
         stationaryTouchDoesNotRepeatMovement();
         touchpadReturnsToContactOriginAfterClipping();
         touchpadContinuesOnlyRecentSwipesOnRelease();
+        touchpadFlingSurvivesBatchedReportsAndScreenEdges();
         triggerDragRequiresSustainedAimMotion();
         triggerDragUsesConfiguredAngle();
         controllerAim();
@@ -220,7 +221,8 @@ public final class OpticsCheck {
         pad.start(origin.x(), origin.y(), 100, 130, 1920, 1080, 2.5f, time);
         for (int repeated = 0; repeated < 100; repeated++) {
             ScreenProjection.Point clipped = pad.move(230, 20, time += 10_000_000);
-            check(clipped.x() == 1 && clipped.y() == 0, "large motion clips against both screen edges");
+            check(close(clipped.x(), 1 - 27.0 / 1920) && close(clipped.y(), 27.0 / 1080),
+                    "large motion clips with room for a release near both screen edges");
             ScreenProjection.Point inside = pad.move(106, 124, time += 10_000_000);
             check(inside.x() > origin.x() && inside.x() < 1
                     && inside.y() < origin.y() && inside.y() > 0, "reversing continues from the same anchor");
@@ -265,6 +267,28 @@ public final class OpticsCheck {
         check(pad.release(55_000_000, 100) == null, "slow drag releases at the last touch point");
         pad.start(0.5, 0.5, 70, 70, 1920, 1080, 0.8f, 100_000_000);
         check(pad.release(115_000_000, 100) == null, "the next touch cannot inherit a previous swipe");
+    }
+
+    private static void touchpadFlingSurvivesBatchedReportsAndScreenEdges() {
+        ControllerTouchpad pad = new ControllerTouchpad();
+        pad.start(0.46, 0.36, 141, 178, 1080, 2520, 0.65f, 0);
+        pad.move(142, 170, 15_000_000);
+        pad.move(147, 154, 30_000_000);
+        pad.move(154, 131, 41_000_000);
+        pad.move(160, 105, 44_000_000);
+        ScreenProjection.Point last = pad.move(164, 80, 60_000_000);
+        for (int i = 1; i <= 9; i++) pad.move(164, 80, (60 + i * 10) * 1_000_000L);
+        ScreenProjection.Point release = pad.release(157_000_000, 150);
+        check(release != null && release.x() > last.x() && release.y() < last.y(),
+                "bunched Bluetooth reports do not discard the observed swipe");
+
+        pad.start(0.45, 0.07, 122, 210, 1080, 2520, 0.65f, 0);
+        pad.move(122, 190, 10_000_000);
+        pad.move(122, 140, 24_000_000);
+        ScreenProjection.Point edge = pad.move(122, 120, 36_000_000);
+        ScreenProjection.Point edgeRelease = pad.release(135_000_000, 150);
+        check(close(edge.y(), 27.0 / 2520) && edgeRelease != null && edgeRelease.y() < edge.y(),
+                "a fling approaching an edge still has room for its last touch samples");
     }
 
     private static void controllerAim() {
