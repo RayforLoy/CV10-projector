@@ -169,7 +169,10 @@ final class MirrorRenderer {
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
-    private volatile ControllerAim.Frame aimFrame;
+    private record CaptureAim(int generation, ControllerAim.Frame frame) {}
+
+    private int captureGeneration;
+    private volatile CaptureAim aimFrame;
     volatile double submitHz = -1;
 
     MirrorRenderer(Handler callback, Consumer<String> errors) {
@@ -179,7 +182,7 @@ final class MirrorRenderer {
         work = new Handler(thread.getLooper());
     }
 
-    void capture(int width, int height, Consumer<Surface> ready) {
+    void capture(int width, int height, int generation, Consumer<Surface> ready) {
         work.post(() -> {
             try {
                 if (context == EGL14.EGL_NO_CONTEXT) initialize();
@@ -187,6 +190,8 @@ final class MirrorRenderer {
                 releaseCapture();
                 sourceWidth = width;
                 sourceHeight = height;
+                captureGeneration = generation;
+                pointer = false;
                 screen = null;
                 aimFrame = null;
                 createCapture();
@@ -272,7 +277,10 @@ final class MirrorRenderer {
         });
     }
 
-    ControllerAim.Frame aimFrame() { return aimFrame; }
+    ControllerAim.Frame aimFrame(int generation) {
+        CaptureAim published = aimFrame;
+        return published != null && published.generation() == generation ? published.frame() : null;
+    }
 
     void pose(Orientation orientation, long received) { pose = new Stabilizer.Pose(orientation, received); }
     void recenter() { work.post(() -> { stabilizer.recenter(); requestDraw(); }); }
@@ -426,7 +434,8 @@ final class MirrorRenderer {
         Stabilizer.Pose latest = pose;
         Orientation warp = worldFollow ? stabilizer.sample(latest, now, headMode == MirrorApp.HeadMode.FOLLOW)
                 : Orientation.IDENTITY;
-        aimFrame = test ? null : new ControllerAim.Frame(screen, yOffset, Stabilizer.tracked(latest, now), warp);
+        aimFrame = test ? null : new CaptureAim(captureGeneration,
+                new ControllerAim.Frame(screen, yOffset, Stabilizer.tracked(latest, now), warp));
         warp.writeMatrix(eyeToAnchorMatrix);
         GLES20.glUniformMatrix3fv(eyeToAnchor, 1, false, eyeToAnchorMatrix, 0);
         GLES20.glUniform2f(cursor, cursorX, cursorY);

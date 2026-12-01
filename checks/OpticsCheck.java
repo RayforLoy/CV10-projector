@@ -22,6 +22,7 @@ public final class OpticsCheck {
         checkViewOptions();
         controllerButtonFlags();
         controllerAim();
+        controllerAimAcrossLayouts();
         floatingStaysUntilRecentered();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
@@ -172,11 +173,6 @@ public final class OpticsCheck {
                 "a backward ray remains outside");
         check(close(aim.update(plane, zero).x(), 0.5) && !aim.pastEdge(), "re-entry releases the cursor");
 
-        ScreenProjection.Point dragged = new ScreenProjection.Point(0.82, 0.2);
-        aim.padPosition(dragged);
-        ScreenProjection.Point resumed = aim.update(plane, outside);
-        check(close(resumed.x(), dragged.x()) && close(resumed.y(), dragged.y()),
-                "touchpad release preserves its final position when absolute aiming resumes");
         aim.reset();
         check(close(aim.update(plane, outside).x(), 0.5), "manual pointing reset centres the current hand direction");
 
@@ -185,6 +181,45 @@ public final class OpticsCheck {
         Orientation head = Orientation.fromYawPitch(angle, 0);
         ControllerAim.Frame anchored = new ControllerAim.Frame(flat, 0, head, head);
         check(close(aim.update(anchored, zero).x(), 0.5), "head rotation does not move a stationary hand on an anchored screen");
+    }
+
+    private static void controllerAimAcrossLayouts() {
+        Orientation zero = Orientation.IDENTITY;
+        for (int curvature : new int[]{0, 26, 90}) {
+            ScreenProjection portrait = ScreenProjection.fit(0.42f, 0.45f, curvature);
+            ScreenProjection landscape = ScreenProjection.fit(0.9f, 2.25f, curvature);
+            float portraitOffset = -0.06f, landscapeOffset = 0.025f;
+            ControllerAim.Frame tall = new ControllerAim.Frame(portrait, portraitOffset, null, zero);
+            ControllerAim.Frame wide = new ControllerAim.Frame(landscape, landscapeOffset, null, zero);
+            ScreenProjection.Point center = new ScreenProjection.Point(0.5, 0.5);
+            Orientation start = portrait.aimAt(center, portraitOffset);
+            ControllerAim aim = new ControllerAim();
+            aim.update(tall, start);
+
+            double x = 0.05, y = -0.02;
+            Orientation hand = Orientation.towards(x * Optics.TANGENT_SPAN, y * Optics.TANGENT_SPAN);
+            ScreenProjection.Point portraitPoint = aim.update(tall, hand);
+            ScreenProjection.Point landscapePoint = aim.update(wide, hand);
+            ScreenProjection.Point expected = landscape.projectAim(x, y, landscapeOffset);
+            check(close(landscapePoint.x(), expected.x()) && close(landscapePoint.y(), expected.y())
+                    && !close(landscapePoint.x(), portraitPoint.x()), "same ray uses the new screen size and height offset");
+            check(aim.update(tall, hand).equals(portraitPoint), "rotating back preserves the original aim");
+
+            Orientation outsidePortrait = Orientation.towards(0.24 * Optics.TANGENT_SPAN, 0);
+            check(close(aim.update(tall, outsidePortrait).x(), 1) && aim.pastEdge(), "portrait locks at its right edge");
+            check(aim.update(wide, outsidePortrait).x() < 1 && !aim.pastEdge(), "wider screen contains the same ray");
+            ScreenProjection.Point edge = aim.update(tall, outsidePortrait);
+            check(close(edge.x(), 1) && aim.pastEdge(), "returning to portrait uses the new right edge");
+            check(aim.update(tall, Orientation.towards(0.26 * Optics.TANGENT_SPAN, 0.2)).equals(edge),
+                    "out-of-bounds motion preserves the recalculated edge");
+
+            Orientation trackedHead = Orientation.fromYawPitch(0.24, -0.10);
+            ControllerAim.Frame wideTracked = new ControllerAim.Frame(landscape, landscapeOffset, trackedHead, zero);
+            ScreenProjection.Point tracked = aim.update(wideTracked, hand);
+            check(close(tracked.x(), landscapePoint.x()) && close(tracked.y(), landscapePoint.y()),
+                    "first IMU sample during layout change preserves the original aim");
+            check(aim.update(wide, hand).equals(tracked), "a temporary headset IMU gap does not recalibrate aim");
+        }
     }
 
     private static void floatingStaysUntilRecentered() {

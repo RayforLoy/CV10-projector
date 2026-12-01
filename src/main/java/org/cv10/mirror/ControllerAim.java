@@ -6,47 +6,51 @@ final class ControllerAim {
     private static final ScreenProjection.Point CENTER = new ScreenProjection.Point(0.5, 0.5);
 
     private Orientation worldFromController;
-    private boolean headTracked, pastEdge;
+    private boolean pastEdge;
+    private Orientation lastHead;
+    private ScreenProjection lastScreen;
+    private float lastYOffset;
     private ScreenProjection.Point cursor = CENTER;
     private ScreenProjection.Point previousRay;
 
     boolean pastEdge() { return pastEdge; }
 
     void reset() {
-        worldFromController = null;
+        worldFromController = lastHead = null;
+        lastScreen = null;
         previousRay = null;
         pastEdge = false;
         cursor = CENTER;
     }
 
-    void padPosition(ScreenProjection.Point position) {
-        cursor = position.bounded();
-        previousRay = null;
-        pastEdge = false;
-        worldFromController = null;
-    }
-
-    private void calibrate(Frame frame, Orientation controller) {
-        worldFromController = head(frame).times(frame.eyeToScreen().inverse())
-                .times(frame.screen().aimAt(cursor, frame.yOffset())).times(controller.inverse()).normalized();
-        headTracked = frame.head() != null;
-    }
-
-    private static Orientation head(Frame frame) {
-        return frame.head() == null ? Orientation.IDENTITY : frame.head();
-    }
-
     ScreenProjection.Point update(Frame frame, Orientation controller) {
-        if (worldFromController == null || headTracked != (frame.head() != null)) {
-            calibrate(frame, controller);
-            previousRay = null;
+        if (frame.head() != null) {
+            if (lastHead == null && worldFromController != null) {
+                // Promote the original head-relative reference when IMU tracking first becomes available.
+                worldFromController = frame.head().times(worldFromController).normalized();
+            }
+            lastHead = frame.head();
         }
-        Orientation ray = frame.eyeToScreen().times(head(frame).inverse())
+        Orientation head = lastHead == null ? Orientation.IDENTITY : lastHead;
+        if (worldFromController == null) {
+            worldFromController = head.times(frame.eyeToScreen().inverse())
+                    .times(frame.screen().aimAt(CENTER, frame.yOffset())).times(controller.inverse()).normalized();
+        }
+        if (!frame.screen().equals(lastScreen) || frame.yOffset() != lastYOffset) {
+            // A new layout changes the boundary, so recalculate any locked exit using the same ray.
+            lastScreen = frame.screen();
+            lastYOffset = frame.yOffset();
+            pastEdge = false;
+        }
+        Orientation ray = frame.eyeToScreen().times(head.inverse())
                 .times(worldFromController).times(controller);
         double x = -2 * (ray.x() * ray.z() + ray.w() * ray.y());
         double y = 2 * (ray.y() * ray.z() - ray.w() * ray.x());
         double depth = 1 - 2 * (ray.x() * ray.x() + ray.y() * ray.y());
         if (depth <= 0 && Math.hypot(x, y) < 1e-6) {
+            if (!pastEdge && previousRay != null && !project(frame, previousRay).inside()) {
+                cursor = edge(frame, previousRay);
+            }
             pastEdge = true;
             return cursor;
         }
@@ -65,15 +69,16 @@ final class ControllerAim {
     }
 
     private ScreenProjection.Point edge(Frame frame, ScreenProjection.Point outside) {
-        if (previousRay == null || !project(frame, previousRay).inside()) return cursor.bounded();
+        ScreenProjection.Point start = previousRay != null && project(frame, previousRay).inside()
+                ? previousRay : new ScreenProjection.Point(0, frame.yOffset());
         // The fitted rectangle has curved top and bottom edges in tangent space.
         double inside = 0, end = 1;
         for (int step = 0; step < 24; step++) {
             double t = (inside + end) * 0.5;
-            if (project(frame, pointAlong(previousRay, outside, t)).inside()) inside = t;
+            if (project(frame, pointAlong(start, outside, t)).inside()) inside = t;
             else end = t;
         }
-        return project(frame, pointAlong(previousRay, outside, (inside + end) * 0.5)).bounded();
+        return project(frame, pointAlong(start, outside, (inside + end) * 0.5)).bounded();
     }
 
     private static ScreenProjection.Point project(Frame frame, ScreenProjection.Point slope) {

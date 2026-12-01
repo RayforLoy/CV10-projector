@@ -21,17 +21,18 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private final AudioManager audio;
     private final Handler main;
     private final ControllerAim aim = new ControllerAim();
-    private final Runnable timeout = this::reset;
+    private final Runnable timeout = this::pauseInput;
     private final Runnable homeHold = this::holdHome;
     private final Runnable homeTap = () -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME);
     private boolean initialized, triggerDown, dragging, homeLong, homeCombo, padActive;
+    private boolean lastPadTouched, suppressPad;
     private boolean closed, visible, calibrating, connected, cursorSent, lastEdge, lastPressed;
     private int lastButtons, touchX, touchY;
     private long lastReportMs;
     private float x = 0.5f, y = 0.5f, pressX, pressY, lastX, lastY;
     private float padSpeed = 1;
-    private int width, height;
-    private int rotation;
+    private int width, height, rotation, captureGeneration;
+    private Orientation controllerPose;
 
     ControllerMouse(Context context, String address, MirrorRenderer renderer, Handler main) {
         this.renderer = renderer;
@@ -40,12 +41,13 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         link = new Cv10ControllerLink(context, address, this);
     }
 
-    void source(int width, int height, int rotation) {
-        if (this.width == width && this.height == height && this.rotation == rotation) return;
-        reset();
+    void source(int width, int height, int rotation, int generation) {
+        if (this.width == width && this.height == height && this.rotation == rotation && captureGeneration == generation) return;
+        stopPointerGesture();
         this.width = width;
         this.height = height;
         this.rotation = rotation;
+        captureGeneration = generation;
     }
 
     void setCalibration(boolean calibrating) {
@@ -72,6 +74,8 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         main.removeCallbacks(timeout);
         main.postDelayed(timeout, REPORT_TIMEOUT_MS);
         Cv10ControllerReport report = sample.report;
+        lastPadTouched = report.isTouched();
+        if (!lastPadTouched) suppressPad = false;
         if (!initialized) {
             if (report.buttons != 0) return;
             initialized = true;
@@ -88,24 +92,33 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         }
         if ((released & Cv10ControllerReport.HOME) != 0) {
             main.removeCallbacks(homeHold);
-            if (!homeLong) main.postDelayed(homeTap, HOME_COMBO_MS);
+            if (!homeLong) {
+                if (homeCombo) globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
+                else main.postDelayed(homeTap, HOME_COMBO_MS);
+            }
         }
         if ((pressed & Cv10ControllerReport.BACK) != 0) globalAction(AccessibilityService.GLOBAL_ACTION_BACK);
         if ((pressed & Cv10ControllerReport.VOLUME_UP) != 0) adjust(AudioManager.ADJUST_RAISE);
         if ((pressed & Cv10ControllerReport.VOLUME_DOWN) != 0) adjust(AudioManager.ADJUST_LOWER);
 
+        ScreenProjection.Point pointing = pointAt(report);
+        if (pointing == null) {
+            if (visible || padActive || triggerDown) stopPointerGesture();
+            suppressPad = lastPadTouched;
+            return;
+        }
         MouseAccessibility output = MouseAccessibility.connected;
-        if (report.isTouched()) {
-            if (!padActive) updatePointer(report);
-            if (visible) dragPad(output, report);
-        } else if (padActive) {
-            if (output != null) output.endDrag();
-            padActive = false;
-            aim.padPosition(new ScreenProjection.Point(x, y));
-            updatePointer(report);
+        if (lastPadTouched && !suppressPad) {
+            if (!padActive) show(pointing);
+            dragPad(output, report);
         } else {
-            updatePointer(report);
-            if (output != null && visible) select(output, pressed, released);
+            show(pointing);
+            if (padActive) {
+                if (output != null) output.endDrag();
+                padActive = false;
+            } else if (output != null && !lastPadTouched) {
+                select(output, pressed, released);
+            }
         }
         publishCursor(padActive || report.isPressed(Cv10ControllerReport.TRIGGER | Cv10ControllerReport.CONFIRM));
     }
@@ -123,11 +136,12 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         else renderer.recenter();
     }
 
-    private void updatePointer(Cv10ControllerReport report) {
-        ControllerAim.Frame frame = renderer.aimFrame();
-        if (!report.orientationValid || frame == null) return;
-        Orientation pose = new Orientation(report.x, report.y, report.z, report.w).normalized();
-        show(aim.update(frame, pose));
+    private ScreenProjection.Point pointAt(Cv10ControllerReport report) {
+        if (report.orientationValid) {
+            controllerPose = new Orientation(report.x, report.y, report.z, report.w).normalized();
+        }
+        ControllerAim.Frame frame = renderer.aimFrame(captureGeneration);
+        return controllerPose != null && frame != null ? aim.update(frame, controllerPose) : null;
     }
 
     private void show(ScreenProjection.Point position) {
@@ -189,20 +203,33 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         if (output != null) output.performGlobalAction(action);
     }
 
-    private void adjust(int direction) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0); }
+    private void adjust(int direction) {
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+    }
     private float pixelX(float value) { return Math.min(width - 2, Math.max(1, value * width)); }
     private float pixelY(float value) { return Math.min(height - 2, Math.max(1, value * height)); }
 
-    private void reset() {
+    private void stopPointerGesture() {
         MouseAccessibility output = MouseAccessibility.connected;
-        if (output != null) output.cancelDrag();
+        if (output != null && (dragging || padActive)) output.cancelDrag();
+        suppressPad = lastPadTouched;
+        triggerDown = dragging = padActive = false;
+        visible = cursorSent = false;
+        renderer.cursor(false, x, y, false, false);
+    }
+
+    private void pauseInput() {
+        stopPointerGesture();
         main.removeCallbacks(homeHold);
         main.removeCallbacks(homeTap);
         main.removeCallbacks(timeout);
-        initialized = triggerDown = dragging = padActive = false;
+        initialized = false;
+        controllerPose = null;
+    }
+
+    private void reset() {
+        pauseInput();
         aim.reset();
-        visible = cursorSent = false;
-        renderer.cursor(false, x, y, false, false);
     }
 
     @Override public void close() {

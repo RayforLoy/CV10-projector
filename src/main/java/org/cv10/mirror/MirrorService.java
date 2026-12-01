@@ -76,7 +76,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private Headset headset;
     private ControllerMouse mouse;
     private String mouseAddress = "";
-    private int sourceWidth, sourceHeight, promptedUsbId = -1, captureWidth, captureHeight;
+    private int sourceWidth, sourceHeight, promptedUsbId = -1, captureWidth, captureHeight, captureGeneration;
     private boolean ending, receiverRegistered, sessionStarted, capturePending;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
 
@@ -163,11 +163,13 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         if (ending || width <= 1 || height <= 1) return;
         sourceWidth = width;
         sourceHeight = height;
-        if (mouse != null) mouse.source(width, height, rotation());
         float scale = Math.min(1f, 1920f / Math.max(width, height));
         int nextWidth = Math.max(2, Math.round(width * scale));
         int nextHeight = Math.max(2, Math.round(height * scale));
-        if (captureWidth == nextWidth && captureHeight == nextHeight) return;
+        boolean changed = captureWidth != nextWidth || captureHeight != nextHeight;
+        if (changed) captureGeneration++;
+        updateMouseSource();
+        if (!changed) return;
         captureWidth = nextWidth;
         captureHeight = nextHeight;
         Log.i(TAG, "Phone capture " + width + "x" + height + " -> " + captureWidth + "x" + captureHeight
@@ -176,15 +178,15 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     }
 
     private void requestCaptureSurface() {
-        int width = captureWidth, height = captureHeight;
+        int width = captureWidth, height = captureHeight, generation = captureGeneration;
         capturePending = true;
         try {
             // Keep the projection session, but start a fresh queue for the new aspect ratio.
             if (captureDisplay != null) captureDisplay.setSurface(null);
-            renderer.capture(width, height, surface -> {
+            renderer.capture(width, height, generation, surface -> {
                 if (ending) return;
                 capturePending = false;
-                if (width != captureWidth || height != captureHeight) {
+                if (generation != captureGeneration) {
                     requestCaptureSurface();
                     return;
                 }
@@ -358,7 +360,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             mouseAddress = address;
             mouse = address.isEmpty() ? null : new ControllerMouse(this, address, renderer, main);
             if (mouse != null) {
-                mouse.source(sourceWidth, sourceHeight, rotation());
+                updateMouseSource();
                 mouse.setCalibration(calibration != CalibrationPattern.NONE);
             }
         }
@@ -372,11 +374,15 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         if (mouse != null) mouse.setPadSpeed(options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED));
     }
 
+    private void updateMouseSource() {
+        if (mouse != null) mouse.source(sourceWidth, sourceHeight, rotation(), captureGeneration);
+    }
+
     @Override public void onDisplayAdded(int id) { attachDisplay(); attachHeadset(Headset.find(usb)); }
     @Override public void onDisplayRemoved(int id) { attachDisplay(); }
     @Override public void onDisplayChanged(int id) {
         if (id == Display.DEFAULT_DISPLAY) {
-            if (mouse != null) mouse.source(sourceWidth, sourceHeight, rotation());
+            updateMouseSource();
         } else {
             attachDisplay();
         }

@@ -145,7 +145,7 @@ public final class MainActivity extends Activity {
         slider("触摸板速度", options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED),
                 ControllerMouse.MIN_PAD_SPEED, ControllerMouse.MAX_PAD_SPEED, "%",
                 selected -> options.edit().putInt(MirrorApp.CF20_PAD_SPEED, selected).apply());
-        hint("触摸即按住，抬手松开。短按 Home 回桌面，短按后接长按重置手柄指向。");
+        hint("触摸即按住，抬手松开。Home 短按回桌面，双击打开最近任务，短按后接长按重置手柄指向。");
         button("开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
         expandableSection("系统授权", false);
