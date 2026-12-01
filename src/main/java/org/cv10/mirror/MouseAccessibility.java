@@ -31,7 +31,7 @@ public final class MouseAccessibility extends AccessibilityService {
         if (!busy && stroke == null) send(new GestureDescription.StrokeDescription(path(x, y, x, y), 0, 36), false);
     }
 
-    void scroll(float x, float y, float xEnd, float yEnd) {
+    void swipe(float x, float y, float xEnd, float yEnd) {
         if (!busy && stroke == null) send(new GestureDescription.StrokeDescription(path(x, y, xEnd, yEnd), 0, 160), false);
     }
 

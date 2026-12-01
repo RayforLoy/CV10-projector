@@ -20,6 +20,7 @@ public final class OpticsCheck {
         checkCompensation();
         checkSurround();
         checkViewOptions();
+        controllerButtonFlags();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
 
@@ -113,6 +114,18 @@ public final class OpticsCheck {
         check(close(near, 0.016) && close(ScreenProjection.halfEyeSeparation(4), near / 2)
                 && close(ScreenProjection.halfEyeSeparation(8), near / 4),
                 "the same apparent size uses less binocular disparity at larger distances");
+    }
+
+    private static void controllerButtonFlags() {
+        byte[] packet = new byte[Cv10ControllerReport.SIZE];
+        packet[0] = (byte) 0xc0;
+        check(Cv10ControllerReport.decode(packet).buttons == 0,
+                "CF20 idle status flags leave all physical buttons released");
+        for (int mask = Cv10ControllerReport.TRIGGER; mask <= Cv10ControllerReport.BACK; mask <<= 1) {
+            packet[0] = (byte) (0xc0 | mask);
+            check(Cv10ControllerReport.decode(packet).buttons == mask,
+                    "CF20 status flags preserve each physical button");
+        }
     }
 
     private static void rollFromFiveToFortyFive() {

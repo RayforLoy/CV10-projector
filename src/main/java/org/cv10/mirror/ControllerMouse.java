@@ -22,8 +22,8 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     }
     private Orientation anchor;
     private boolean initialized, triggerDown, dragging, homeLong, padActive, closed, visible, calibrating, connected;
-    private int lastButtons, touchY;
-    private long lastScroll, lastReportMs;
+    private int lastButtons, touchX, touchY;
+    private long lastSwipe, lastReportMs;
     private float x = 0.5f, y = 0.5f, pressX, pressY;
     private int width, height;
     private int rotation;
@@ -88,7 +88,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         if ((pressed & Cv10ControllerReport.VOLUME_DOWN) != 0) adjust(AudioManager.ADJUST_LOWER);
         if (output == null) return;
         select(output, pressed, released);
-        scroll(output, report);
+        swipe(output, report);
     }
 
     String status() {
@@ -137,25 +137,33 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         if ((pressed & Cv10ControllerReport.CONFIRM) != 0 && !triggerDown) output.tap(pixelX(x), pixelY(y));
     }
 
-    private void scroll(MouseAccessibility output, Cv10ControllerReport report) {
+    private void swipe(MouseAccessibility output, Cv10ControllerReport report) {
         if (!report.isTouched() || triggerDown) {
             padActive = false;
             return;
         }
-        int delta = report.touchY - touchY;
         if (!padActive) {
             padActive = true;
+            touchX = report.touchX;
             touchY = report.touchY;
             return;
         }
+        int deltaX = report.touchX - touchX;
+        int deltaY = report.touchY - touchY;
+        boolean horizontal = Math.abs(deltaX) > Math.abs(deltaY);
+        int delta = horizontal ? deltaX : deltaY;
         long now = SystemClock.uptimeMillis();
-        if (Math.abs(delta) >= 28 && now - lastScroll >= 180) {
-            float from = (float) Orientation.clamp(y, 0.35, 0.65);
-            float to = from + Math.copySign(0.27f, delta);
-            output.scroll(pixelX(x), pixelY(from), pixelX(x), pixelY(to));
-            touchY = report.touchY;
-            lastScroll = now;
-        }
+        if (Math.abs(delta) < 28 || now - lastSwipe < 180) return;
+
+        float fromX = horizontal ? (float) Orientation.clamp(x, 0.35, 0.65) : x;
+        float fromY = horizontal ? y : (float) Orientation.clamp(y, 0.35, 0.65);
+        float travel = Math.copySign(0.27f, delta);
+        float toX = horizontal ? fromX + travel : fromX;
+        float toY = horizontal ? fromY : fromY + travel;
+        output.swipe(pixelX(fromX), pixelY(fromY), pixelX(toX), pixelY(toY));
+        touchX = report.touchX;
+        touchY = report.touchY;
+        lastSwipe = now;
     }
 
     private void adjust(int direction) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0); }
