@@ -13,7 +13,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private final MirrorRenderer renderer;
     private final AudioManager audio;
     private final Handler main;
-    private final Runnable timeout = () -> reset(true);
+    private final Runnable timeout = this::reset;
     private final Runnable homeHold = this::recenter;
     private void recenter() {
         homeLong = true;
@@ -37,7 +37,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
 
     void source(int width, int height, int rotation) {
         if (this.width == width && this.height == height && this.rotation == rotation) return;
-        reset(false);
+        reset();
         this.width = width;
         this.height = height;
         this.rotation = rotation;
@@ -46,14 +46,14 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     void setCalibration(boolean calibrating) {
         if (this.calibrating == calibrating) return;
         this.calibrating = calibrating;
-        reset(true);
+        reset();
     }
 
     @Override public void onReady(boolean ready) {
         if (closed) return;
         connected = ready;
         Log.i("Cv10Mirror", "CF20 connected=" + ready);
-        if (!ready) reset(true);
+        if (!ready) reset();
     }
 
     @Override public void onInput(Cv10ControllerLink.Sample sample) {
@@ -163,22 +163,20 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private float pixelY(float value) { return Math.min(height - 2, Math.max(1, value * height)); }
     private static float bound(double value) { return (float) Orientation.clamp(value, 0.004, 0.996); }
 
-    private void reset(boolean hide) {
+    private void reset() {
         MouseAccessibility output = MouseAccessibility.connected;
         if (output != null) output.endDrag();
         main.removeCallbacks(homeHold);
         main.removeCallbacks(timeout);
         initialized = triggerDown = dragging = padActive = false;
         anchor = null;
-        if (hide) {
-            visible = false;
-            renderer.cursor(false, x, y);
-        }
+        visible = false;
+        renderer.cursor(false, x, y);
     }
 
     @Override public void close() {
         closed = true;
-        reset(true);
+        reset();
         link.close();
     }
 }

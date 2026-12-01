@@ -51,7 +51,17 @@ public final class MirrorService extends Service implements DisplayManager.Displ
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable removed = () -> stop("CV10 外屏已断开");
-    private final SharedPreferences.OnSharedPreferenceChangeListener optionsChanged = (p, k) -> applyOptions();
+    private final SharedPreferences.OnSharedPreferenceChangeListener optionsChanged = (p, key) -> {
+        if (key == null) {
+            applyOptions();
+            return;
+        }
+        switch (key) {
+            case MirrorApp.FOLLOW, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.SCREEN_SIZE,
+                    MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE, MirrorApp.COMPENSATION_PX -> applyPictureOptions();
+            default -> applyOptions();
+        }
+    };
     private DisplayManager displays;
     private UsbManager usb;
     private SharedPreferences options;
@@ -64,7 +74,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private ControllerMouse mouse;
     private String mouseAddress = "";
     private int sourceWidth, sourceHeight, usbId = -1, captureWidth, captureHeight;
-    private boolean ending, receiverRegistered, sessionStarted;
+    private boolean ending, receiverRegistered, sessionStarted, capturePending;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
 
     private final MediaProjection.Callback projectionCallbacks = new MediaProjection.Callback() {
@@ -125,7 +135,6 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             Point size = new Point();
             phone.getRealSize(size);
             resize(size.x, size.y);
-            renderer.prepare(captureWidth, captureHeight, this::startCapture);
             attachHeadset();
         } catch (RuntimeException failure) {
             Log.e(TAG, "Start projection", failure);
@@ -152,17 +161,50 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     }
 
     private void resize(int width, int height) {
-        if (width <= 1 || height <= 1) return;
+        if (ending || width <= 1 || height <= 1) return;
         sourceWidth = width;
         sourceHeight = height;
-        float scale = Math.min(1f, 1920f / Math.max(width, height));
-        captureWidth = Math.max(2, Math.round(width * scale));
-        captureHeight = Math.max(2, Math.round(height * scale));
-        if (renderer != null) renderer.resize(captureWidth, captureHeight);
-        if (captureDisplay != null) captureDisplay.resize(captureWidth, captureHeight, getResources().getConfiguration().densityDpi);
         if (mouse != null) mouse.source(width, height, rotation());
+        float scale = Math.min(1f, 1920f / Math.max(width, height));
+        int nextWidth = Math.max(2, Math.round(width * scale));
+        int nextHeight = Math.max(2, Math.round(height * scale));
+        if (captureWidth == nextWidth && captureHeight == nextHeight) return;
+        captureWidth = nextWidth;
+        captureHeight = nextHeight;
         Log.i(TAG, "Phone capture " + width + "x" + height + " -> " + captureWidth + "x" + captureHeight
                 + " rotation=" + rotation());
+        if (!capturePending) requestCaptureSurface();
+    }
+
+    private void requestCaptureSurface() {
+        int width = captureWidth, height = captureHeight;
+        capturePending = true;
+        try {
+            // Keep the projection session, but start a fresh queue for the new aspect ratio.
+            if (captureDisplay != null) captureDisplay.setSurface(null);
+            renderer.capture(width, height, surface -> {
+                if (ending) return;
+                capturePending = false;
+                if (width != captureWidth || height != captureHeight) {
+                    requestCaptureSurface();
+                    return;
+                }
+                if (captureDisplay == null) {
+                    startCapture(surface);
+                    return;
+                }
+                try {
+                    captureDisplay.resize(width, height, getResources().getConfiguration().densityDpi);
+                    captureDisplay.setSurface(surface);
+                } catch (RuntimeException failure) {
+                    Log.e(TAG, "Resize capture", failure);
+                    stop("无法调整手机画面：" + failure.getMessage());
+                }
+            });
+        } catch (RuntimeException failure) {
+            Log.e(TAG, "Detach capture", failure);
+            stop("无法调整手机画面：" + failure.getMessage());
+        }
     }
 
     private int rotation() {
@@ -269,7 +311,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
 
     void toggleCalibration(CalibrationPattern pattern) {
         calibration = calibration == pattern ? CalibrationPattern.NONE : pattern;
-        applyOptions();
+        applyPictureOptions();
     }
     CalibrationPattern calibration() { return calibration; }
     void recenter() { if (renderer != null) renderer.recenter(); }
@@ -279,22 +321,33 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         return mouse == null ? "等待蓝牙授权" : mouse.status();
     }
 
-    private void applyOptions() {
+    private void applyPictureOptions() {
         if (renderer == null || ending) return;
         boolean follow = options.getBoolean(MirrorApp.FOLLOW, false);
-        renderer.options(follow, calibration, options.getInt(MirrorApp.COMPENSATION_PX, 0),
+        int angle = options.getBoolean(MirrorApp.SURROUND, false)
+                ? options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE) : 0;
+        renderer.options(follow, calibration, MirrorApp.compensationPixels(options),
                 options.getInt(MirrorApp.SCREEN_SIZE, Optics.DEFAULT_SCREEN_SIZE),
-                options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED));
+                angle, options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
+                options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));
         if (headset != null) headset.setTracking(follow && calibration == CalibrationPattern.NONE);
+        if (mouse != null) mouse.setCalibration(calibration != CalibrationPattern.NONE);
+    }
+
+    private void applyOptions() {
+        if (renderer == null || ending) return;
+        applyPictureOptions();
         String address = options.getString(MirrorApp.CF20, "");
         if (!Cv10ControllerLink.canConnect(this)) address = "";
         if (!address.equals(mouseAddress)) {
             if (mouse != null) mouse.close();
             mouseAddress = address;
             mouse = address.isEmpty() ? null : new ControllerMouse(this, address, renderer, main);
-            if (mouse != null) mouse.source(sourceWidth, sourceHeight, rotation());
+            if (mouse != null) {
+                mouse.source(sourceWidth, sourceHeight, rotation());
+                mouse.setCalibration(calibration != CalibrationPattern.NONE);
+            }
         }
-        if (mouse != null) mouse.setCalibration(calibration != CalibrationPattern.NONE);
         settings.refresh();
         attachDisplay();
     }

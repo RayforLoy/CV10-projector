@@ -24,10 +24,10 @@ final class MirrorRenderer {
     private static final String VERTEX = """
         attribute vec2 panel, r, g, b;
         uniform mat3 eyeToAnchor;
-        uniform float tangentSpan;
+        uniform highp float tangentSpan;
         varying highp vec3 red, green, blue;
 
-        vec3 plane(vec2 lensUv) {
+        vec3 screenRay(vec2 lensUv) {
             vec2 xy = (lensUv - 0.5) * vec2(tangentSpan, -tangentSpan);
             vec3 ray = eyeToAnchor * vec3(xy, -1.0);
             return vec3(ray.xy / vec2(tangentSpan, -tangentSpan), -ray.z);
@@ -35,7 +35,7 @@ final class MirrorRenderer {
 
         void main() {
             gl_Position = vec4(panel, 0.0, 1.0);
-            red = plane(r); green = plane(g); blue = plane(b);
+            red = screenRay(r); green = screenRay(g); blue = screenRay(b);
         }
         """;
     private static final String FRAGMENT = """
@@ -45,6 +45,8 @@ final class MirrorRenderer {
         uniform sampler2D compensationReadout;
         uniform mat4 textureTransform;
         uniform vec2 size, cursor;
+        uniform vec4 surround; // half angle, inverse radius, height, horizontal view limit
+        uniform float tangentSpan;
         uniform float eyeOffset;
         uniform float cursorVisible, testEye;
         uniform int calibrationPattern;
@@ -68,9 +70,22 @@ final class MirrorRenderer {
             return star * (1.0 - label.a) + label.rgb;
         }
 
-        vec3 paint(vec3 plane) {
-            if (plane.z <= 0.0001) return vec3(0.0);
-            vec2 uv = (plane.xy / plane.z - vec2(eyeOffset, 0.0)) / size + 0.5;
+        vec3 paint(vec3 ray) {
+            if (ray.z <= 0.0001) return vec3(0.0);
+            vec2 slope = ray.xy / ray.z - vec2(eyeOffset, 0.0);
+            vec2 uv;
+            if (surround.x > 0.0) {
+                if (abs(slope.x) > surround.w || abs(slope.y) > 0.5 * size.y) return vec3(0.0);
+                float x = slope.x * tangentSpan;
+                float q = surround.y;
+                float bend = (2.0 - q) * x * x;
+                // Intersect the ray with the cylinder around its forward apex at depth 1.
+                float depth = (1.0 + bend / (1.0 + sqrt(max(0.0, 1.0 + q * bend)))) / (1.0 + x * x);
+                float angle = atan(q * x * depth, 1.0 + q * (depth - 1.0));
+                uv = vec2(angle / (2.0 * surround.x), slope.y * depth / surround.z) + 0.5;
+            } else {
+                uv = slope / size + 0.5;
+            }
             if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
             if (calibrationPattern == 2) return ipdChart(uv);
             if (calibrationPattern == 1) {
@@ -86,6 +101,7 @@ final class MirrorRenderer {
                 return shaft || arrow || (testEye < 0.5 ? left : right) ? vec3(1.0)
                     : mix(testEye < 0.5 ? vec3(0.02, 0.15, 0.48) : vec3(0.48, 0.15, 0.02), vec3(0.86), line);
             }
+            // The cursor and tap coordinates share the captured image's UVs in both modes.
             vec2 d = (uv - cursor) * size;
             float distanceToCursor = length(d);
             if (cursorVisible > 0.5 && distanceToCursor < 0.0085) {
@@ -119,11 +135,12 @@ final class MirrorRenderer {
     private SurfaceTexture texture;
     private Surface capture;
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
-    private int fit, eyeOffset, eyeToAnchor, cursor, cursorVisible, testEye, textureTransform, calibrationUniform;
+    private int fit, surround, eyeOffset, eyeToAnchor, cursor, cursorVisible, testEye, textureTransform, calibrationUniform;
     private boolean dirty, latched, follow, pointer, failed;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
     private float cursorX, cursorY, rate = 90;
-    private int compensationPixels, screenSize = Optics.DEFAULT_SCREEN_SIZE;
+    private int compensationPixels, screenSize = Optics.DEFAULT_SCREEN_SIZE, surroundAngle;
+    private ScreenProjection screen;
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
@@ -136,27 +153,23 @@ final class MirrorRenderer {
         work = new Handler(thread.getLooper());
     }
 
-    void prepare(int width, int height, Consumer<Surface> ready) {
+    void capture(int width, int height, Consumer<Surface> ready) {
         work.post(() -> {
             try {
-                initialize();
+                if (context == EGL14.EGL_NO_CONTEXT) initialize();
+                current(pbuffer);
+                releaseCapture();
                 sourceWidth = width;
                 sourceHeight = height;
+                screen = null;
+                createCapture();
                 texture.setDefaultBufferSize(width, height);
-                callback.post(() -> ready.accept(capture));
+                Surface surface = capture;
+                callback.post(() -> ready.accept(surface));
+                requestDraw();
             } catch (RuntimeException error) {
                 fail(error);
             }
-        });
-    }
-
-    void resize(int width, int height) {
-        work.post(() -> {
-            if (texture == null) return;
-            sourceWidth = width;
-            sourceHeight = height;
-            texture.setDefaultBufferSize(width, height);
-            requestDraw();
         });
     }
 
@@ -185,9 +198,13 @@ final class MirrorRenderer {
         });
     }
 
-    void options(boolean follow, CalibrationPattern calibration, int pixels, int screenSize, int returnSpeed) {
+    void options(boolean follow, CalibrationPattern calibration, int pixels, int screenSize,
+                 int surroundAngle, int returnSpeed, int returnDelayMs) {
         work.post(() -> {
             if (this.follow != follow || this.calibration != calibration) stabilizer.recenter();
+            if (this.calibration != calibration || this.screenSize != screenSize || this.surroundAngle != surroundAngle) {
+                screen = null;
+            }
             this.follow = follow;
             this.calibration = calibration;
             compensationPixels = Optics.clampCompensation(pixels);
@@ -195,7 +212,9 @@ final class MirrorRenderer {
                 eyeOffsets[eye] = Optics.compensationOffset(compensationPixels, eye);
             }
             this.screenSize = screenSize;
+            this.surroundAngle = surroundAngle;
             stabilizer.setReturnSpeed(returnSpeed);
+            stabilizer.setReturnDelay(returnDelayMs);
             requestDraw();
         });
     }
@@ -252,6 +271,7 @@ final class MirrorRenderer {
         GLES20.glDeleteShader(fragment);
         GLES20.glUseProgram(program);
         fit = uniform("size");
+        surround = uniform("surround");
         eyeOffset = uniform("eyeOffset");
         eyeToAnchor = uniform("eyeToAnchor");
         GLES20.glUniform1f(uniform("tangentSpan"), (float) (2 * Optics.HALF_FOV));
@@ -268,6 +288,10 @@ final class MirrorRenderer {
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vertices.remaining() * Float.BYTES, vertices, GLES20.GL_STATIC_DRAW);
         }
+        intervalStartMs = SystemClock.uptimeMillis();
+    }
+
+    private void createCapture() {
         int[] name = new int[1];
         GLES20.glGenTextures(1, name, 0);
         textureId = name[0];
@@ -279,11 +303,21 @@ final class MirrorRenderer {
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
         texture = new SurfaceTexture(textureId);
         texture.setOnFrameAvailableListener(available -> {
+            if (available != texture) return;
             dirty = true;
             requestDraw();
         }, work);
         capture = new Surface(texture);
-        intervalStartMs = SystemClock.uptimeMillis();
+    }
+
+    private void releaseCapture() {
+        if (capture != null) capture.release();
+        if (texture != null) texture.release();
+        if (textureId != 0) GLES20.glDeleteTextures(1, new int[]{textureId}, 0);
+        capture = null;
+        texture = null;
+        textureId = 0;
+        dirty = latched = false;
     }
 
     private int uniform(String name) { return GLES20.glGetUniformLocation(program, name); }
@@ -333,17 +367,16 @@ final class MirrorRenderer {
         lastDrawMs = SystemClock.uptimeMillis();
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
         GLES20.glUniformMatrix4fv(textureTransform, 1, false, transform, 0);
-        float aspect = switch (calibration) {
-            case EYE_GRID -> 1.55f;
-            case SIEMENS_STAR -> 1f;
-            case NONE -> sourceWidth / (float) sourceHeight;
-        };
-        float extent = switch (calibration) {
-            case EYE_GRID -> Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE);
-            case SIEMENS_STAR -> 0.72f;
-            case NONE -> Optics.screenExtent(screenSize);
-        };
-        GLES20.glUniform2f(fit, extent * Math.min(1, aspect), extent * Math.min(1, 1 / aspect));
+        if (screen == null) {
+            screen = switch (calibration) {
+                case EYE_GRID -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.55f, 0);
+                case SIEMENS_STAR -> ScreenProjection.fit(0.72f, 1f, 0);
+                case NONE -> ScreenProjection.fit(Optics.screenExtent(screenSize),
+                        sourceWidth / (float) sourceHeight, surroundAngle);
+            };
+        }
+        GLES20.glUniform2f(fit, screen.width(), screen.height());
+        GLES20.glUniform4f(surround, screen.halfAngle(), screen.inverseRadius(), screen.curvedHeight(), screen.edgeX());
         boolean worldFollow = follow && !test;
         Orientation warp = worldFollow ? stabilizer.sample(pose, System.nanoTime()) : Orientation.IDENTITY;
         warp.writeMatrix(eyeToAnchorMatrix);
@@ -391,8 +424,7 @@ final class MirrorRenderer {
     void close() {
         work.removeCallbacksAndMessages(null);
         work.post(() -> {
-            if (capture != null) capture.release();
-            if (texture != null) texture.release();
+            releaseCapture();
             compensationReadout.close();
             if (egl != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);

@@ -8,9 +8,10 @@ final class Stabilizer {
     static final int MIN_RETURN_SPEED = 25;
     static final int DEFAULT_RETURN_SPEED = 50;
     static final int MAX_RETURN_SPEED = 200;
+    static final int DEFAULT_RETURN_DELAY_MS = 450;
+    static final int MAX_RETURN_DELAY_MS = 3000;
     private static final long POSE_TIMEOUT_NS = 250_000_000L;
     private static final double DEAD_ZONE = Math.toRadians(0.75);
-    private static final double LARGE_TURN = Math.toRadians(7);
     private static final double SETTLED = Math.toRadians(0.12);
     private static final double MAX_SPEED = Math.toRadians(50);
     private static final double MOVING_SPEED = Math.toRadians(12);
@@ -21,11 +22,16 @@ final class Stabilizer {
     private boolean returning;
     private double ease;
     private double returnSpeed = DEFAULT_RETURN_SPEED / 100.0;
+    private long returnDelayNs = DEFAULT_RETURN_DELAY_MS * 1_000_000L;
     private Pose previousPose;
     private boolean moving;
 
     void setReturnSpeed(int percent) {
         returnSpeed = Orientation.clamp(percent, MIN_RETURN_SPEED, MAX_RETURN_SPEED) / 100.0;
+    }
+
+    void setReturnDelay(int milliseconds) {
+        returnDelayNs = Math.max(0, Math.min(MAX_RETURN_DELAY_MS, milliseconds)) * 1_000_000L;
     }
 
     void recenter() {
@@ -38,7 +44,7 @@ final class Stabilizer {
         moving = false;
     }
 
-    /** Rotation from the current eye to the anchored plane, used for inverse UV projection. */
+    /** Rotation from the current eye to the anchored screen, used for inverse UV projection. */
     Orientation sample(Pose pose, long now) {
         double elapsed = previousNs == 0 ? 0 : Orientation.clamp((now - previousNs) * 1e-9, 0, 0.1);
         previousNs = now;
@@ -74,8 +80,7 @@ final class Stabilizer {
                 outsideSinceNs = 0;
             } else {
                 if (outsideSinceNs == 0) outsideSinceNs = now;
-                long dwell = angle >= LARGE_TURN ? 180_000_000L : 450_000_000L;
-                returning = now - outsideSinceNs >= dwell;
+                returning = now - outsideSinceNs >= returnDelayNs;
             }
         }
         if (returning) {

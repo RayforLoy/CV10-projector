@@ -11,7 +11,12 @@ import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.usb.UsbManager;
 import android.media.projection.MediaProjectionConfig;
@@ -23,11 +28,15 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.view.Display;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -45,12 +54,13 @@ public final class MainActivity extends Activity {
     private static final int CAPTURE = 100, BLUETOOTH = 101, NOTIFICATIONS = 102, SHIZUKU = 103;
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences options;
-    private LinearLayout body;
-    private TextView status, controller;
-    private Button start, test, siemensStar;
+    private LinearLayout column, body;
+    private TextView status, displayStatus, controller;
+    private Button start, recenter, test, siemensStar;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
     private String controllerStatus;
+    private boolean sessionActive;
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             refreshStatus();
@@ -61,54 +71,65 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         options = MirrorApp.options(this);
+        LinearLayout shell = stack();
         ScrollView scroll = new ScrollView(this);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        int padding = dp(20);
-        body.setPadding(padding, padding, padding, padding);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+        column = stack();
+        column.setPadding(dp(16), dp(16), dp(16), dp(16));
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.addView(column);
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        shell.setOnApplyWindowInsetsListener((view, insets) -> {
             var reserved = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(reserved.left, reserved.top, reserved.right, reserved.bottom);
             return insets;
         });
-        scroll.addView(body);
-        setContentView(scroll);
+        addActions(shell);
+        setContentView(shell);
 
-        TextView title = line("CV10 投屏");
-        title.setTextSize(28);
-        status = line("");
-        start = button("开始整屏投屏", this::toggleProjection);
+        addHeader();
 
         section("画面");
-        toggle("跟随防抖", MirrorApp.FOLLOW, false);
-        slider("回正速度", options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
-                Stabilizer.MIN_RETURN_SPEED, Stabilizer.MAX_RETURN_SPEED, "%",
-                selected -> options.edit().putInt(MirrorApp.RETURN_SPEED, selected).apply());
+        addProjectionModes();
         slider("画面大小", options.getInt(MirrorApp.SCREEN_SIZE, Optics.DEFAULT_SCREEN_SIZE),
                 Optics.MIN_SCREEN_SIZE, Optics.MAX_SCREEN_SIZE, "%",
                 selected -> options.edit().putInt(MirrorApp.SCREEN_SIZE, selected).apply());
-        button("重新居中", () -> { if (MirrorService.running != null) MirrorService.running.recenter(); });
+
+        expandableSection("跟随与回正", options.getBoolean(MirrorApp.FOLLOW, false));
+        toggle("跟随防抖", MirrorApp.FOLLOW, false);
+        slider("回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
+                0, Stabilizer.MAX_RETURN_DELAY_MS, " ms",
+                selected -> options.edit().putInt(MirrorApp.RETURN_DELAY_MS, selected).apply());
+        hint("视线停稳后开始回正的等待时间。");
+        slider("回正速度", options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
+                Stabilizer.MIN_RETURN_SPEED, Stabilizer.MAX_RETURN_SPEED, "%",
+                selected -> options.edit().putInt(MirrorApp.RETURN_SPEED, selected).apply());
+
+        expandableSection("双眼校准", false);
         test = button("双眼校准图", () -> toggleCalibration(CalibrationPattern.EYE_GRID));
         siemensStar = button("西门子星图（瞳距校准）", () -> toggleCalibration(CalibrationPattern.SIEMENS_STAR));
-        slider("双眼水平补偿", Optics.clampCompensation(options.getInt(MirrorApp.COMPENSATION_PX, 0)),
+        slider("双眼水平补偿", MirrorApp.compensationPixels(options),
                 -Optics.MAX_COMPENSATION_PX, Optics.MAX_COMPENSATION_PX, " px",
                 selected -> options.edit().putInt(MirrorApp.COMPENSATION_PX, selected).apply());
+        hint("每眼面板像素偏移。负值向内，正值向外。");
+
+        expandableSection("刷新率", false);
         button("眼镜刷新率", this::panelChoices);
         button("手机高刷", this::phoneChoices);
 
-        section("声音与亮度");
+        expandableSection("声音与亮度", false);
         button("佩戴后媒体输出", this::audioChoices);
         button("投屏后手机亮度", this::brightnessChoices);
         toggle("投屏时延长亮屏时间", MirrorApp.KEEP_ON, true);
 
-        section("CF20 空鼠");
+        expandableSection("CF20 空鼠", false);
         controller = line("");
         button("搜索 CF20", this::scanControllers);
         button("手动填写蓝牙地址", this::editAddress);
         button("取消连接", () -> setAddress(""));
         button("开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
-        section("系统授权");
+        expandableSection("系统授权", false);
         button("授权 Shizuku 高刷与音频", this::shizuku);
         button("授权手机亮度与亮屏时间", () -> appSettings(Settings.ACTION_MANAGE_WRITE_SETTINGS));
         button("授权通知中的停止按钮", () -> {
@@ -118,6 +139,119 @@ public final class MainActivity extends Activity {
         toggle("授权后使用外屏悬浮窗", MirrorService.PREFER_OVERLAY, true);
         button("授权外屏悬浮窗", () -> appSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
         refreshStatus();
+    }
+
+    private void addHeader() {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(56));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView title = text("CV10 投屏", 22, R.color.projector_text);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams titlePosition = new LinearLayout.LayoutParams(0, -2, 1);
+        titlePosition.setMarginStart(dp(10));
+        header.addView(title, titlePosition);
+        column.addView(header);
+        body = card();
+        body.setMinimumHeight(dp(72));
+        status = line("");
+        status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        status.setCompoundDrawablePadding(dp(8));
+        statusDot(false);
+        displayStatus = hint("");
+    }
+
+    private void addActions(LinearLayout shell) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setBackgroundColor(getColor(R.color.projector_background));
+        actions.setPadding(dp(16), dp(10), dp(16), dp(10));
+        start = actionButton("开始整屏投屏", this::toggleProjection);
+        start.setGravity(Gravity.CENTER);
+        start.setMinHeight(dp(64));
+        start.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        updateProjectionAction(false);
+        actions.addView(start, new LinearLayout.LayoutParams(0, -1, 1));
+        recenter = actionButton("重新居中", () -> {
+            if (MirrorService.running != null) MirrorService.running.recenter();
+        });
+        recenter.setGravity(Gravity.CENTER);
+        recenter.setTextColor(enabledText(R.color.projector_accent));
+        recenter.setBackground(ripple(R.color.projector_control, R.color.projector_outline, 12, R.color.projector_ripple));
+        LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(-2, -1);
+        second.setMarginStart(dp(8));
+        actions.addView(recenter, second);
+        shell.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void addProjectionModes() {
+        RadioGroup modes = new RadioGroup(this);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        modes.setPadding(dp(3), dp(3), dp(3), dp(3));
+        modes.setBackground(shape(R.color.projector_background, R.color.projector_outline, 14));
+        RadioButton flat = modeButton("平面");
+        RadioButton surround = modeButton("环幕");
+        modes.addView(flat, new RadioGroup.LayoutParams(0, -2, 1));
+        modes.addView(surround, new RadioGroup.LayoutParams(0, -2, 1));
+        body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
+
+        boolean curved = options.getBoolean(MirrorApp.SURROUND, false);
+        modes.check(curved ? surround.getId() : flat.getId());
+        LinearLayout parent = body;
+        LinearLayout controls = stack();
+        parent.addView(controls);
+        body = controls;
+        SeekBar angle = slider("环绕角", options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE),
+                0, ScreenProjection.MAX_SURROUND_ANGLE, "°",
+                selected -> options.edit().putInt(MirrorApp.SURROUND_ANGLE, selected).apply());
+        hint("角度越大，两侧越向你弯曲。0° 为平面。");
+        button("恢复 60°", () -> {
+            angle.setProgress(ScreenProjection.DEFAULT_SURROUND_ANGLE);
+            options.edit().putInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE).apply();
+        });
+        body = parent;
+        controls.setVisibility(curved ? View.VISIBLE : View.GONE);
+        modes.setOnCheckedChangeListener((group, id) -> {
+            boolean checked = id == surround.getId();
+            controls.setVisibility(checked ? View.VISIBLE : View.GONE);
+            options.edit().putBoolean(MirrorApp.SURROUND, checked).apply();
+        });
+    }
+
+    private void statusDot(boolean active) {
+        GradientDrawable dot = shape(active ? R.color.projector_accent : R.color.projector_muted, 0, 4);
+        dot.setBounds(0, 0, dp(8), dp(8));
+        status.setCompoundDrawablesRelative(dot, null, null, null);
+    }
+
+    private void updateProjectionAction(boolean active) {
+        int fill = active ? R.color.projector_stop : R.color.projector_accent;
+        int ink = active ? R.color.projector_stop_ink : R.color.projector_ink;
+        updateText(start, active ? "停止投屏" : "开始整屏投屏");
+        start.setTextColor(getColor(ink));
+        start.setBackground(ripple(fill, 0, 12, R.color.projector_dark_ripple));
+    }
+
+    private RadioButton modeButton(String label) {
+        RadioButton button = new RadioButton(this);
+        button.setId(View.generateViewId());
+        button.setText(label);
+        button.setTextSize(15);
+        button.setGravity(Gravity.CENTER);
+        button.setButtonDrawable(null);
+        button.setMinHeight(dp(48));
+        int[] checked = {android.R.attr.state_checked};
+        button.setTextColor(new ColorStateList(new int[][]{checked, {}},
+                new int[]{getColor(R.color.projector_ink), getColor(R.color.projector_text)}));
+        StateListDrawable fill = new StateListDrawable();
+        fill.addState(checked, shape(R.color.projector_accent, 0, 11));
+        fill.addState(new int[0], shape(R.color.projector_background, 0, 11));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(getColor(R.color.projector_ripple)),
+                fill, shape(R.color.projector_text, 0, 11)));
+        return button;
     }
 
     @Override protected void onResume() {
@@ -144,16 +278,22 @@ public final class MainActivity extends Activity {
         Display phone = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Display glass = MirrorService.findGlasses(this);
         boolean usb = Headset.find(getSystemService(UsbManager.class)) != null;
-        StringBuilder summary = new StringBuilder(MirrorService.state);
-        summary.append("\n手机 ").append(phone == null ? "未知" : MirrorService.formatHz(phone.getMode().getRefreshRate()));
+        updateText(status, MirrorService.state);
+        StringBuilder summary = new StringBuilder("手机 ");
+        summary.append(phone == null ? "未知" : MirrorService.formatHz(phone.getMode().getRefreshRate()));
         summary.append(" · 外屏 ").append(glass == null ? "未检测到" : MirrorService.formatHz(glass.getMode().getRefreshRate()));
         summary.append(" · CV10 USB ").append(usb ? "已连接" : "未检测到");
         if (session != null && session.submitHz() >= 0) {
             summary.append("\n应用提交约 ").append(MirrorService.formatHz((float) session.submitHz()));
         }
         if (!notes.isEmpty()) summary.append('\n').append(notes);
-        updateText(status, summary.toString());
-        updateText(start, session == null ? "开始整屏投屏" : "停止投屏");
+        updateText(displayStatus, summary.toString());
+        if (sessionActive != (session != null)) {
+            sessionActive = session != null;
+            updateProjectionAction(sessionActive);
+            statusDot(sessionActive);
+        }
+        recenter.setEnabled(session != null && options.getBoolean(MirrorApp.FOLLOW, false));
         CalibrationPattern pattern = session == null ? CalibrationPattern.NONE : session.calibration();
         updateText(test, pattern == CalibrationPattern.EYE_GRID ? "返回手机画面" : "双眼校准图");
         updateText(siemensStar, pattern == CalibrationPattern.SIEMENS_STAR ? "结束星图校准" : "西门子星图（瞳距校准）");
@@ -386,46 +526,142 @@ public final class MainActivity extends Activity {
         body.addView(value);
     }
 
-    private void slider(String title, int current, int min, int max, String unit, IntConsumer changed) {
-        TextView label = line(title + " · " + current + unit);
+    private SeekBar slider(String title, int current, int min, int max, String unit, IntConsumer changed) {
+        LinearLayout field = new LinearLayout(this);
+        field.setGravity(Gravity.CENTER_VERTICAL);
+        field.setPadding(0, dp(8), 0, 0);
+        field.addView(text(title, 15, R.color.projector_text), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = text("", 14, R.color.projector_accent);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setPadding(dp(8), dp(3), dp(8), dp(3));
+        value.setBackground(shape(R.color.projector_background, 0, 6));
+        value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        field.addView(value);
+        body.addView(field);
         SeekBar bar = new SeekBar(this);
         bar.setMin(min);
         bar.setMax(max);
         bar.setProgress(current);
+        value.setText(getString(R.string.slider_value, bar.getProgress(), unit));
+        bar.setStateDescription(value.getText());
         bar.setContentDescription(title);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seek, int value, boolean user) {
-                label.setText(title + " · " + value + unit);
-                if (user) changed.accept(value);
+            @Override public void onProgressChanged(SeekBar seek, int progress, boolean user) {
+                value.setText(getString(R.string.slider_value, progress, unit));
+                seek.setStateDescription(value.getText());
+                if (user) changed.accept(progress);
             }
             @Override public void onStartTrackingTouch(SeekBar seek) {}
             @Override public void onStopTrackingTouch(SeekBar seek) {}
         });
-        body.addView(bar, new LinearLayout.LayoutParams(-1, dp(42)));
+        body.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+        return bar;
     }
 
     private void section(String name) {
+        body = card();
         TextView label = line(name);
-        label.setTextSize(19);
-        label.setPadding(0, dp(16), 0, dp(4));
+        label.setTextSize(20);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setAccessibilityHeading(true);
+    }
+
+    private void expandableSection(String name, boolean expanded) {
+        LinearLayout card = card();
+        LinearLayout contents = stack();
+        contents.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        Button header = actionButton("", () -> {});
+        header.setTextSize(16);
+        header.setMinHeight(dp(54));
+        header.setAccessibilityHeading(true);
+        header.setText(expanded ? name + "  −" : name + "  +");
+        header.setContentDescription(name);
+        header.setStateDescription(expanded ? "已展开" : "已折叠");
+        header.setOnClickListener(view -> {
+            boolean open = contents.getVisibility() != View.VISIBLE;
+            contents.setVisibility(open ? View.VISIBLE : View.GONE);
+            header.setText(open ? name + "  −" : name + "  +");
+            header.setStateDescription(open ? "已展开" : "已折叠");
+        });
+        card.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(contents, new LinearLayout.LayoutParams(-1, -2));
+        body = contents;
+    }
+
+    private LinearLayout stack() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout card() {
+        LinearLayout panel = stack();
+        panel.setPadding(dp(16), dp(8), dp(16), dp(8));
+        panel.setBackground(shape(R.color.projector_panel, R.color.projector_outline, 12));
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, -2);
+        position.topMargin = dp(12);
+        column.addView(panel, position);
+        return panel;
     }
 
     private Button button(String title, Runnable action) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(title);
-        button.setOnClickListener(view -> action.run());
+        Button button = actionButton(title, action);
         body.addView(button, new LinearLayout.LayoutParams(-1, -2));
         return button;
     }
 
+    private Button actionButton(String title, Runnable action) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(title);
+        button.setTextSize(15);
+        button.setTextColor(enabledText(R.color.projector_text));
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setMinHeight(dp(48));
+        button.setPadding(dp(10), dp(4), dp(10), dp(4));
+        button.setStateListAnimator(null);
+        button.setBackground(ripple(R.color.projector_panel, 0, 10, R.color.projector_ripple));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
     private TextView line(String value) {
-        TextView text = new TextView(this);
-        text.setText(value);
-        text.setTextSize(15);
+        TextView text = text(value, 15, R.color.projector_text);
         text.setPadding(0, dp(4), 0, dp(6));
         body.addView(text);
         return text;
+    }
+
+    private TextView hint(String value) {
+        TextView hint = text(value, 13, R.color.projector_muted);
+        hint.setPadding(0, dp(2), 0, dp(8));
+        body.addView(hint);
+        return hint;
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setTextColor(getColor(color));
+        return text;
+    }
+
+    private ColorStateList enabledText(int color) {
+        return new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{getColor(R.color.projector_disabled), getColor(color)});
+    }
+
+    private GradientDrawable shape(int fill, int stroke, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(getColor(fill));
+        drawable.setCornerRadius(dp(radius));
+        if (stroke != 0) drawable.setStroke(dp(1), getColor(stroke));
+        return drawable;
+    }
+
+    private RippleDrawable ripple(int fill, int stroke, int radius, int overlay) {
+        return new RippleDrawable(ColorStateList.valueOf(getColor(overlay)), shape(fill, stroke, radius), null);
     }
 
     private void message(String value) {

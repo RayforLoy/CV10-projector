@@ -9,7 +9,7 @@ import java.nio.FloatBuffer;
 final class Optics {
     static final int WIDTH = 3200;
     static final int HEIGHT = 1600;
-    static final int MAX_COMPENSATION_PX = 500;
+    static final int MAX_COMPENSATION_PX = 200;
     static final int MIN_SCREEN_SIZE = 40;
     static final int DEFAULT_SCREEN_SIZE = 86;
     static final int MAX_SCREEN_SIZE = 100;
@@ -26,7 +26,7 @@ final class Optics {
     }
 
     static float compensationOffset(int pixels, int eye) {
-        double x = (eye == 0 ? -pixels : pixels) * PIXEL_METERS;
+        double x = (eye == 0 ? -1 : 1) * clampCompensation(pixels) * PIXEL_METERS;
         // Use the same green-channel map as the panel mesh to place the centre at the requested pixel.
         return (float) (x * distortionFactor(x * x, RADII[1]));
     }

@@ -18,6 +18,7 @@ public final class OpticsCheck {
         Optics.uv(uv, 1, 1, 0.5, 0.5);
         check(uv.get(0) == 0.5f && uv.get(1) < 0.5, "right optical center bias");
         checkCompensation();
+        checkSurround();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
 
@@ -25,11 +26,12 @@ public final class OpticsCheck {
         rollDuringContinuousMotion();
         perspectiveAndTrackingLoss();
         returnSpeedScalesTime();
-        System.out.println("CV10 optics and follow checks passed");
+        returnDelayStartsAfterMoving();
+        System.out.println("CV10 optics, surround and follow checks passed");
     }
 
     private static void checkCompensation() {
-        check(Optics.clampCompensation(-800) == -500 && Optics.clampCompensation(800) == 500,
+        check(Optics.clampCompensation(-500) == -200 && Optics.clampCompensation(500) == 200,
                 "pixel compensation stays within the slider limits");
         check(Optics.compensationOffset(-100, 0) > 0 && Optics.compensationOffset(-100, 1) < 0,
                 "negative compensation moves both centres inward");
@@ -38,9 +40,12 @@ public final class OpticsCheck {
         FloatBuffer mapped = FloatBuffer.allocate(2);
         double pixel = 1.0 / Optics.HEIGHT;
         for (int eye = 0; eye < 2; eye++) {
+            check(Optics.compensationOffset(-500, eye) == Optics.compensationOffset(-200, eye)
+                    && Optics.compensationOffset(500, eye) == Optics.compensationOffset(200, eye),
+                    "legacy values are clamped at the optical mapping boundary");
             double centerU = eye == 0 ? 0.5 - pixel : 0.5;
             double centerV = eye == 1 ? 0.5 + pixel : 0.5;
-            for (int value : new int[]{-500, -1, 0, 100, 500}) {
+            for (int value : new int[]{-200, -1, 0, 100, 200}) {
                 mapped.clear();
                 double signedPixels = eye == 0 ? -value : value;
                 Optics.uv(mapped, eye, 1, centerU + signedPixels * pixel, centerV);
@@ -51,9 +56,49 @@ public final class OpticsCheck {
         }
     }
 
+    private static void checkSurround() {
+        check(ScreenProjection.clampAngle(-1) == 0 && ScreenProjection.clampAngle(200) == 90,
+                "surround angle stays within the slider limits");
+        double tangentSpan = 2 * Optics.HALF_FOV;
+        for (float aspect : new float[]{0.4f, 1, 2.5f}) {
+            for (float extent : new float[]{0.4f, 0.86f, 1}) {
+                ScreenProjection flat = ScreenProjection.fit(extent, aspect, 0);
+                check(flat.halfAngle() == 0 && close(flat.width() / flat.height(), aspect),
+                        "flat fit preserves portrait and landscape ratios");
+                for (int degrees : new int[]{1, 60, 90}) {
+                    ScreenProjection curve = ScreenProjection.fit(extent, aspect, degrees);
+                    double radius = 1 / (double) curve.inverseRadius();
+                    double arc = radius * 2 * curve.halfAngle() / tangentSpan;
+                    check(close(arc / curve.curvedHeight(), aspect), "the unwrapped image keeps its aspect ratio");
+                    double edgeDepth = 1 - radius * (1 - Math.cos(curve.halfAngle()));
+                    check(edgeDepth > 0 && edgeDepth < 1, "both sides curve towards the viewer");
+                    check(close(curve.curvedHeight() / edgeDepth, flat.height()),
+                            "the closer corners still fit the original view height");
+                    check(close(radius * Math.sin(curve.halfAngle()) / (edgeDepth * tangentSpan), curve.edgeX()),
+                            "the shader's horizontal clipping limit matches the arc endpoints");
+                    for (double targetU : new double[]{0.01, 0.2, 0.5, 0.8, 0.99}) {
+                        // Project a content point onto the cylinder, then apply the shader's inverse.
+                        double angle = (targetU - 0.5) * 2 * curve.halfAngle();
+                        double depth = 1 - radius * (1 - Math.cos(angle));
+                        double x = radius * Math.sin(angle) / depth;
+                        double targetV = 0.23;
+                        double y = (targetV - 0.5) * curve.curvedHeight() / depth;
+                        double q = curve.inverseRadius();
+                        double bend = (2 - q) * x * x;
+                        double hit = (1 + bend / (1 + Math.sqrt(1 + q * bend))) / (1 + x * x);
+                        double u = 0.5 + Math.atan2(q * x * hit, 1 + q * (hit - 1)) / (2 * curve.halfAngle());
+                        double v = 0.5 + y * hit / curve.curvedHeight();
+                        check(close(u, targetU) && close(v, targetV), "content and CF20 cursor share a UV");
+                    }
+                }
+            }
+        }
+    }
+
     private static void rollFromFiveToFortyFive() {
         Stabilizer filter = new Stabilizer();
         filter.setReturnSpeed(100);
+        filter.setReturnDelay(180);
         long start = 1_000_000_000L;
         Orientation initial = roll(5), turned = roll(45);
         sample(filter, initial, start);
@@ -122,6 +167,7 @@ public final class OpticsCheck {
         long start = 1_000_000_000L;
         Orientation head = roll(40);
         for (Stabilizer filter : new Stabilizer[]{normal, defaultSpeed}) {
+            filter.setReturnDelay(180);
             sample(filter, Orientation.IDENTITY, start);
             sample(filter, head, start + 10_000_000L);
             sample(filter, head, start + 20_000_000L);
@@ -140,6 +186,31 @@ public final class OpticsCheck {
         defaultSpeed.setReturnSpeed(200);
         check(close(sample(defaultSpeed, head, now).angle(), remaining), "setting speed does not reset the anchor");
         check(sample(defaultSpeed, head, now + 10_000_000L).angle() < remaining, "new speed applies during return");
+    }
+
+    private static void returnDelayStartsAfterMoving() {
+        long start = 1_000_000_000L;
+        for (int requested : new int[]{-1, 450, 1250, 4000}) {
+            Stabilizer filter = new Stabilizer();
+            if (requested != 450) filter.setReturnDelay(requested);
+            long delay = Math.max(0, Math.min(3000, requested)) * 1_000_000L;
+            sample(filter, Orientation.IDENTITY, start);
+            Orientation turned = roll(40);
+            for (int frame = 1; frame <= 40; frame++) {
+                check(close(sample(filter, roll(frame), start + frame * 10_000_000L).angle(), Math.toRadians(frame)),
+                        "every delay setting holds the original view during motion");
+            }
+            long still = start + 410_000_000L;
+            if (delay == 0) {
+                check(sample(filter, turned, still).angle() < turned.angle(), "zero delay starts on the first stable sample");
+                continue;
+            }
+            for (long elapsed = 0; elapsed < delay; elapsed += 10_000_000L) {
+                check(close(sample(filter, turned, still + elapsed).angle(), turned.angle()),
+                        "selected delay holds the view after movement stops");
+            }
+            check(sample(filter, turned, still + delay).angle() < turned.angle(), "return starts at the selected delay");
+        }
     }
 
     private static Orientation sample(Stabilizer filter, Orientation head, long now) {

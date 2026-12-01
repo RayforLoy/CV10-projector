@@ -8,7 +8,10 @@ import android.content.SharedPreferences;
 public final class MirrorApp extends Application {
     static final String FOLLOW = "follow";
     static final String RETURN_SPEED = "returnSpeed";
+    static final String RETURN_DELAY_MS = "returnDelayMs";
     static final String SCREEN_SIZE = "screenSize";
+    static final String SURROUND = "surround";
+    static final String SURROUND_ANGLE = "surroundAngle";
     static final String COMPENSATION_PX = "horizontalCompensationPx";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
@@ -23,8 +26,17 @@ public final class MirrorApp extends Application {
         return context.getSharedPreferences("mirror_options", Context.MODE_PRIVATE);
     }
 
+    static int compensationPixels(SharedPreferences options) {
+        return Optics.clampCompensation(options.getInt(COMPENSATION_PX, 0));
+    }
+
     @Override public void onCreate() {
         super.onCreate();
+        SharedPreferences options = options(this);
+        int pixels = compensationPixels(options);
+        if (pixels != options.getInt(COMPENSATION_PX, 0)) {
+            options.edit().putInt(COMPENSATION_PX, pixels).apply();
+        }
         settings = new SessionSettings(this);
     }
 }

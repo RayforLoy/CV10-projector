@@ -1,3 +1,4 @@
 <resources>
     <string name="mouse_description">投屏时将 CF20 操作转成手机的触摸、返回和主页动作。</string>
+    <string name="slider_value">%1$d%2$s</string>
 </resources>
