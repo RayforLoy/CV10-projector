@@ -25,6 +25,7 @@ public final class MirrorApp extends Application {
     static final String CF20 = "controllerAddress";
 
     SessionSettings settings;
+    Cv10UsbPermission usbPermission;
 
     static SharedPreferences options(Context context) {
         return context.getSharedPreferences("mirror_options", Context.MODE_PRIVATE);
@@ -47,5 +48,6 @@ public final class MirrorApp extends Application {
             options.edit().putInt(COMPENSATION_PX, pixels).apply();
         }
         settings = new SessionSettings(this);
+        usbPermission = new Cv10UsbPermission(this);
     }
 }

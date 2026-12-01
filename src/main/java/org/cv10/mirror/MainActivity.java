@@ -18,6 +18,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.hardware.display.DisplayManager;
+import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
@@ -56,7 +57,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences options;
     private LinearLayout column, body;
     private TextView status, displayStatus, controller;
-    private Button start, recenter, test, siemensStar;
+    private Button start, recenter, test, siemensStar, requestUsb;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
     private String controllerStatus;
@@ -164,6 +165,11 @@ public final class MainActivity extends Activity {
         status.setCompoundDrawablePadding(dp(8));
         statusDot(false);
         displayStatus = hint("");
+        requestUsb = button("申请 CV10 USB 权限", () -> {
+            UsbDevice device = Headset.find(getSystemService(UsbManager.class));
+            ((MirrorApp) getApplication()).usbPermission.request(device);
+            refreshStatus();
+        });
     }
 
     private void addActions(LinearLayout shell) {
@@ -291,12 +297,19 @@ public final class MainActivity extends Activity {
         String notes = ((MirrorApp) getApplication()).settings.status;
         Display phone = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Display glass = MirrorService.findGlasses(this);
-        boolean usb = Headset.find(getSystemService(UsbManager.class)) != null;
+        UsbManager usb = getSystemService(UsbManager.class);
+        UsbDevice device = Headset.find(usb);
+        boolean authorized = device != null && usb.hasPermission(device);
+        boolean requesting = ((MirrorApp) getApplication()).usbPermission.isPending(device);
         updateText(status, MirrorService.state);
         StringBuilder summary = new StringBuilder("手机 ");
         summary.append(phone == null ? "未知" : MirrorService.formatHz(phone.getMode().getRefreshRate()));
         summary.append(" · 外屏 ").append(glass == null ? "未检测到" : MirrorService.formatHz(glass.getMode().getRefreshRate()));
-        summary.append(" · CV10 USB ").append(usb ? "已连接" : "未检测到");
+        String usbStatus = device == null ? "未检测到"
+                : authorized ? "已授权" : requesting ? "正在申请" : "已连接，待授权";
+        summary.append(" · CV10 USB ").append(usbStatus);
+        requestUsb.setVisibility(device != null && !authorized ? View.VISIBLE : View.GONE);
+        requestUsb.setEnabled(!requesting);
         if (session != null && session.submitHz() >= 0) {
             summary.append("\n应用提交约 ").append(MirrorService.formatHz((float) session.submitHz()));
         }

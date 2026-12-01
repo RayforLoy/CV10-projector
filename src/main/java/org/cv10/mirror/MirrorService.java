@@ -38,7 +38,6 @@ import android.view.WindowManager;
 public final class MirrorService extends Service implements DisplayManager.DisplayListener {
     static final String START = "org.cv10.mirror.START";
     static final String STOP = "org.cv10.mirror.STOP";
-    static final String USB_PERMISSION = "org.cv10.mirror.USB_PERMISSION";
     static final String CONSENT = "consent";
     static final String RESULT = "result";
     static final String PREFER_OVERLAY = "useOverlay";
@@ -75,7 +74,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private Headset headset;
     private ControllerMouse mouse;
     private String mouseAddress = "";
-    private int sourceWidth, sourceHeight, usbId = -1, captureWidth, captureHeight;
+    private int sourceWidth, sourceHeight, promptedUsbId = -1, captureWidth, captureHeight;
     private boolean ending, receiverRegistered, sessionStarted, capturePending;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
 
@@ -90,11 +89,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             if (!Headset.isCv10(device) || ending) return;
             if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
                 stop("CV10 USB 已断开");
-            } else if (usb.hasPermission(device)) {
-                startHeadset(device);
-            } else {
-                state = "未授予 CV10 USB 权限。开屏、佩戴检测和防抖可能不可用";
-                Log.i(TAG, state);
+            } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+                attachHeadset(device);
             }
         }
     };
@@ -108,8 +104,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         options = MirrorApp.options(this);
         settings = ((MirrorApp) getApplication()).settings;
         options.registerOnSharedPreferenceChangeListener(optionsChanged);
-        IntentFilter filter = new IntentFilter(USB_PERMISSION);
-        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        IntentFilter filter = new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         registerReceiver(usbEvents, filter, Context.RECEIVER_NOT_EXPORTED);
         receiverRegistered = true;
@@ -137,7 +132,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             Point size = new Point();
             phone.getRealSize(size);
             resize(size.x, size.y);
-            attachHeadset();
+            attachHeadset(Headset.find(usb));
         } catch (RuntimeException failure) {
             Log.e(TAG, "Start projection", failure);
             stop("无法启动投屏：" + failure.getMessage());
@@ -214,23 +209,18 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         return phone == null ? 0 : phone.getRotation();
     }
 
-    private void attachHeadset() {
-        UsbDevice device = Headset.find(usb);
-        if (device == null || headset != null) return;
+    private void attachHeadset(UsbDevice device) {
+        if (device == null || headset != null || renderer == null || ending) return;
         if (usb.hasPermission(device)) {
             startHeadset(device);
-            return;
-        }
-        if (usbId != device.getDeviceId()) {
-            usbId = device.getDeviceId();
-            Intent permission = new Intent(USB_PERMISSION).setPackage(getPackageName());
-            usb.requestPermission(device, PendingIntent.getBroadcast(this, usbId, permission,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE));
+        } else if (promptedUsbId != device.getDeviceId()) {
+            promptedUsbId = device.getDeviceId();
+            ((MirrorApp) getApplication()).usbPermission.request(device);
         }
     }
 
-    private void startHeadset(UsbDevice device) {
-        if (headset == null && renderer != null) {
+    void startHeadset(UsbDevice device) {
+        if (headset == null && renderer != null && !ending) {
             headset = new Headset(usb, device, renderer,
                     wear -> main.post(() -> { if (!ending) settings.wear(wear); }),
                     options.getBoolean(MirrorApp.FOLLOW, false) && calibration == CalibrationPattern.NONE);
@@ -360,7 +350,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         attachDisplay();
     }
 
-    @Override public void onDisplayAdded(int id) { attachDisplay(); attachHeadset(); }
+    @Override public void onDisplayAdded(int id) { attachDisplay(); attachHeadset(Headset.find(usb)); }
     @Override public void onDisplayRemoved(int id) { attachDisplay(); }
     @Override public void onDisplayChanged(int id) {
         if (id == Display.DEFAULT_DISPLAY) {
