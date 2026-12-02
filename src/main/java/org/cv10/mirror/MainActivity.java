@@ -317,8 +317,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        ((MirrorApp) getApplication()).settings.refresh();
         if (MirrorService.running != null) MirrorService.running.reloadOptions();
+        ((MirrorApp) getApplication()).settings.retryAudio();
         main.removeCallbacks(poll);
         main.post(poll);
     }
@@ -469,6 +469,10 @@ public final class MainActivity extends Activity {
     }
 
     private void shizuku() {
+        if (((MirrorApp) getApplication()).settings.shizukuPaused) {
+            permissionStatus.setText("外屏切换中，请稍后重试授权");
+            return;
+        }
         try {
             if (SessionSettings.authorized()) {
                 grantPermissions();

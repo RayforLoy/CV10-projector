@@ -77,7 +77,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private ControllerMouse mouse;
     private String mouseAddress = "";
     private int sourceWidth, sourceHeight, promptedUsbId = -1, captureWidth, captureHeight, captureGeneration;
-    private boolean ending, receiverRegistered, sessionStarted, capturePending;
+    private boolean ending, receiverRegistered, sessionStarted, capturePending, outputUpdatePending, headsetStartPending;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
 
     private final MediaProjection.Callback projectionCallbacks = new MediaProjection.Callback() {
@@ -191,7 +191,13 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                     return;
                 }
                 if (captureDisplay == null) {
-                    startCapture(surface);
+                    capturePending = true;
+                    settings.duringDisplayChange(() -> {
+                        if (ending) return;
+                        capturePending = false;
+                        if (generation == captureGeneration) startCapture(surface);
+                        else requestCaptureSurface();
+                    });
                     return;
                 }
                 try {
@@ -224,11 +230,14 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     }
 
     void startHeadset(UsbDevice device) {
-        if (headset == null && renderer != null && !ending) {
+        if (headset != null || headsetStartPending || renderer == null || ending) return;
+        headsetStartPending = true;
+        settings.duringDisplayChange(() -> {
+            headsetStartPending = false;
+            if (ending) return;
             headset = new Headset(usb, device, renderer,
-                    wear -> main.post(() -> wearChanged(wear)),
-                    tracksHead());
-        }
+                    wear -> main.post(() -> wearChanged(wear)), tracksHead());
+        });
     }
 
     private void wearChanged(int wear) {
@@ -269,6 +278,26 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     }
 
     private void attachDisplay() {
+        if (ending || captureDisplay == null || outputUpdatePending) return;
+        Display glass = findGlasses(this);
+        boolean overlay = options.getBoolean(PREFER_OVERLAY, true) && Settings.canDrawOverlays(this);
+        Display.Mode preferred = glass == null ? null : bestMode(glass, options.getInt(MirrorApp.PANEL, 0));
+        int modeId = preferred == null ? 0 : preferred.getModeId();
+        boolean changed = glass == null ? output != null : output == null
+                || output.display.getDisplayId() != glass.getDisplayId() || output.overlay != overlay
+                || output.modeId != modeId;
+        if (!changed) {
+            updateDisplay();
+            return;
+        }
+        outputUpdatePending = true;
+        settings.duringDisplayChange(() -> {
+            outputUpdatePending = false;
+            updateDisplay();
+        });
+    }
+
+    private void updateDisplay() {
         if (ending || captureDisplay == null) return;
         Display glass = findGlasses(this);
         if (glass == null) {
@@ -366,8 +395,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         }
         applyMouseOptions();
         if (headset != null) headset.setTracking(tracksHead());
-        settings.refresh();
         attachDisplay();
+        settings.refresh();
     }
 
     private void applyMouseOptions() {
@@ -407,30 +436,34 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         if (ending) return;
         state = reason;
         Log.i(TAG, reason);
-        cleanup();
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        cleanup(() -> {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        });
     }
 
-    private void cleanup() {
+    private void cleanup(Runnable complete) {
         if (ending) return;
         ending = true;
         running = null;
         main.removeCallbacks(removed);
-        if (sessionStarted) settings.session(false);
-        if (mouse != null) mouse.close();
-        if (headset != null) headset.close();
-        if (output != null) output.close();
-        if (captureDisplay != null) captureDisplay.release();
-        if (projection != null) {
-            projection.unregisterCallback(projectionCallbacks);
-            projection.stop();
-        }
-        if (renderer != null) renderer.close();
+        settings.duringDisplayChange(() -> {
+            if (mouse != null) mouse.close();
+            if (headset != null) headset.close();
+            if (output != null) output.close();
+            if (captureDisplay != null) captureDisplay.release();
+            if (projection != null) {
+                projection.unregisterCallback(projectionCallbacks);
+                projection.stop();
+            }
+            if (renderer != null) renderer.close();
+            if (sessionStarted) settings.session(false);
+            if (complete != null) complete.run();
+        });
     }
 
     @Override public void onDestroy() {
-        cleanup();
+        cleanup(null);
         options.unregisterOnSharedPreferenceChangeListener(optionsChanged);
         displays.unregisterDisplayListener(this);
         if (receiverRegistered) unregisterReceiver(usbEvents);

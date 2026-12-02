@@ -28,18 +28,44 @@ import rikka.shizuku.Shizuku;
 final class SessionSettings {
     private static final String TAG = "Cv10MirrorSettings";
     private static final String TOUCH_JOURNAL = "show_touches";
+    private static final long AUDIO_BIND_TIMEOUT_MS = 4000;
+    private static final int AUDIO_BIND_ATTEMPTS = 3;
+    private static final long DISPLAY_SETTLE_MS = 1500;
     private final Context app;
     private final SharedPreferences journal;
     private final Handler work;
+    private final DisplayManager displays;
+    private final Runnable displaySettled = () -> {
+        displaySettling = false;
+        reconcile();
+    };
+    private int displayChanges, glassDisplayId = Integer.MIN_VALUE, glassModeId, glassState;
+    private boolean displaySettling, glassNative;
+    volatile boolean shizukuPaused;
     private final Shizuku.UserServiceArgs refreshArgs, audioArgs;
     private IMirrorRefresh refresh;
     private ICv10AudioRoute audio;
-    private boolean refreshBound, audioBound;
+    private boolean refreshBound;
+    private ServiceConnection audioConnection;
+    private int audioBindAttempts;
+    private final Runnable audioBindTimeout = () -> {
+        if (audioConnection == null || audio != null) return;
+        if (shizukuPaused) return;
+        Log.w(TAG, "Shizuku audio service did not connect");
+        resetAudioBinding();
+        reconcile();
+    };
     private Consumer<String> grantResult;
-    private final Runnable grantTimeout = () -> {
+    private final Runnable grantTimeout = this::onGrantTimeout;
+
+    private void onGrantTimeout() {
+        if (shizukuPaused) {
+            finishGrant("外屏切换中，请稍后重试授权");
+            return;
+        }
         finishGrant("Shizuku 授权服务连接超时");
         resetRefreshBinding();
-    };
+    }
     private boolean session, activeTouches;
     private int wear = Headset.UNKNOWN;
     private String activeRate, activeAudio;
@@ -51,20 +77,33 @@ final class SessionSettings {
         HandlerThread thread = new HandlerThread("CV10 settings");
         thread.start();
         work = new Handler(thread.getLooper());
+        displays = app.getSystemService(DisplayManager.class);
+        displays.registerDisplayListener(new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) { checkGlassDisplay(); }
+            @Override public void onDisplayRemoved(int id) { checkGlassDisplay(); }
+            @Override public void onDisplayChanged(int id) {
+                if (id != Display.DEFAULT_DISPLAY) checkGlassDisplay();
+            }
+        }, work);
+        work.post(this::checkGlassDisplay);
         refreshArgs = args(MirrorRefreshService.class, "mirror_refresh").version(3);
         audioArgs = args(Cv10AudioRouteService.class, "mirror_audio").version(2);
-        Shizuku.addBinderReceivedListener(this::refresh);
+        Shizuku.addBinderReceivedListener(this::retryAudio);
         Shizuku.addBinderDeadListener(() -> work.post(() -> {
             refresh = null;
+            work.removeCallbacks(audioBindTimeout);
+            audioConnection = null;
             audio = null;
-            refreshBound = audioBound = false;
+            activeAudio = null;
+            audioBindAttempts = 0;
+            refreshBound = false;
             finishGrant("Shizuku 服务已断开");
             reconcile();
         }));
-        Shizuku.addRequestPermissionResultListener((code, result) -> refresh());
+        Shizuku.addRequestPermissionResultListener((code, result) -> retryAudio());
         app.getSystemService(AudioManager.class).registerAudioDeviceCallback(new AudioDeviceCallback() {
-            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { reconcile(); }
-            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { reconcile(); }
+            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { audioDevicesChanged(added); }
+            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { audioDevicesChanged(removed); }
         }, work);
         refresh();
     }
@@ -82,15 +121,6 @@ final class SessionSettings {
             work.post(() -> { refresh = null; refreshBound = false; });
         }
     };
-    private final ServiceConnection audioConnection = new ServiceConnection() {
-        @Override public void onServiceConnected(ComponentName name, IBinder service) {
-            work.post(() -> { audio = ICv10AudioRoute.Stub.asInterface(service); reconcile(); });
-        }
-        @Override public void onServiceDisconnected(ComponentName name) {
-            work.post(() -> { audio = null; audioBound = false; });
-        }
-    };
-
     static boolean authorized() {
         try {
             return Shizuku.pingBinder() && Shizuku.getUid() == 2000
@@ -110,6 +140,60 @@ final class SessionSettings {
 
     void wear(int next) { work.post(() -> { wear = next; reconcile(); }); }
     void refresh() { work.post(this::reconcile); }
+
+    void retryAudio() { work.post(() -> { audioBindAttempts = 0; reconcile(); }); }
+
+    void duringDisplayChange(Runnable change) {
+        work.post(() -> {
+            displayChanges++;
+            shizukuPaused = true;
+            status = "外屏切换中，暂缓 Shizuku 设置";
+            Log.i(TAG, "Paused Shizuku for display change");
+            app.getMainExecutor().execute(() -> {
+                try {
+                    change.run();
+                } finally {
+                    work.post(() -> {
+                        displayChanges--;
+                        settleDisplay();
+                    });
+                }
+            });
+        });
+    }
+
+    private void checkGlassDisplay() {
+        Display glass = MirrorService.findGlasses(app);
+        int id = glass == null ? Display.INVALID_DISPLAY : glass.getDisplayId();
+        Display.Mode active = glass == null ? null : glass.getMode();
+        int mode = active == null ? 0 : active.getModeId();
+        int state = glass == null ? Display.STATE_UNKNOWN : glass.getState();
+        if (id == glassDisplayId && mode == glassModeId && state == glassState) return;
+        glassDisplayId = id;
+        glassModeId = mode;
+        glassState = state;
+        glassNative = active != null && active.getPhysicalWidth() == Optics.WIDTH
+                && active.getPhysicalHeight() == Optics.HEIGHT;
+        settleDisplay();
+    }
+
+    private void settleDisplay() {
+        shizukuPaused = displaySettling = true;
+        status = "外屏切换中，暂缓 Shizuku 设置";
+        work.removeCallbacks(displaySettled);
+        work.postDelayed(displaySettled, DISPLAY_SETTLE_MS);
+    }
+
+    private void audioDevicesChanged(AudioDeviceInfo[] devices) {
+        for (AudioDeviceInfo device : devices) {
+            if (isGlassOutput(device)) {
+                audioBindAttempts = 0;
+                settleDisplay();
+                break;
+            }
+        }
+        reconcile();
+    }
 
     void grantPermissions(Consumer<String> result) {
         work.post(() -> {
@@ -131,13 +215,24 @@ final class SessionSettings {
     }
 
     private void reconcile() {
+        if (displayChanges > 0 || displaySettling || (session && !glassNative)) {
+            shizukuPaused = true;
+            status = "外屏切换中，暂缓 Shizuku 设置";
+            return;
+        }
+        boolean wasPaused = shizukuPaused;
+        shizukuPaused = false;
+        if (wasPaused) Log.i(TAG, "Display settled; resuming Shizuku settings");
+        if (wasPaused && audioConnection != null && audio == null) {
+            work.removeCallbacks(audioBindTimeout);
+            work.postDelayed(audioBindTimeout, AUDIO_BIND_TIMEOUT_MS);
+        }
         SharedPreferences options = MirrorApp.options(app);
-        String rate = session ? MirrorApp.phoneRate(options, app.getSystemService(DisplayManager.class)
-                .getDisplay(Display.DEFAULT_DISPLAY)) : "";
+        String rate = session ? MirrorApp.phoneRate(options, displays.getDisplay(Display.DEFAULT_DISPLAY)) : "";
         String audioChoice = options.getString(MirrorApp.AUDIO, MirrorApp.DEFAULT_AUDIO);
         String route = "";
         if (audioChoice.equals("usb")) {
-            if (glassOutput() != null) route = "headset";
+            if (glassNative && glassOutput() != null) route = "headset";
         } else if (session && (wear == Headset.WORN || audioChoice.equals("speaker"))) {
             route = audioChoice;
         }
@@ -165,7 +260,7 @@ final class SessionSettings {
             if ((needRefresh || needTouches || grantResult != null) && !refreshBound) {
                 refreshBound = bind(refreshArgs, refreshConnection);
             }
-            if (needAudio && !audioBound) audioBound = bind(audioArgs, audioConnection);
+            if (needAudio && audioConnection == null && audioBindAttempts < AUDIO_BIND_ATTEMPTS) bindAudio();
         }
         if (grantResult != null) {
             if (!permitted || !refreshBound) finishGrant("无法连接已授权的 Shizuku 服务");
@@ -181,10 +276,15 @@ final class SessionSettings {
         }
         try {
             if (refresh != null) changeRate(rate);
+        } catch (Exception error) {
+            Log.w(TAG, "Phone refresh rate", error);
+            problems.append("高刷设置未应用／待恢复 ");
+        }
+        try {
             if (audio != null) changeAudio(route);
         } catch (Exception error) {
-            Log.w(TAG, "Shizuku operation", error);
-            problems.append("高刷或音频设置未应用／待恢复 ");
+            Log.w(TAG, "Media route", error);
+            problems.append("媒体输出未应用／待恢复 ");
         }
         try {
             if (refresh != null) changeTouches(touches);
@@ -195,18 +295,22 @@ final class SessionSettings {
         if (needTouches && refresh == null) {
             problems.append(permitted ? "正在连接触点服务 " : "显示触点等待 Shizuku ");
         }
-        if ((needRefresh && refresh == null) || (needAudio && audio == null)) {
-            problems.append(permitted ? "正在连接 Shizuku " : "高刷或音频设置等待 Shizuku ");
+        if (needRefresh && refresh == null) {
+            problems.append(permitted ? "正在连接高刷服务 " : "高刷设置等待 Shizuku ");
+        }
+        if (needAudio && audio == null) {
+            if (!permitted) problems.append("媒体输出等待 Shizuku 授权 ");
+            else if (audioConnection != null) problems.append("正在连接 Shizuku 音频服务 ");
+            else problems.append("音频服务连接失败，请打开 Shizuku 后返回 ");
         }
         if (!session) {
             if (grantResult == null && !journal.contains("rate") && !journal.contains(TOUCH_JOURNAL) && refreshBound) {
                 resetRefreshBinding();
             }
-            if (route.isEmpty() && !journal.contains("audio") && audioBound) {
-                unbind(audioArgs, audioConnection);
-                audioBound = false;
-                audio = null;
-            }
+        }
+        if (route.isEmpty() && !journal.contains("audio")) {
+            resetAudioBinding();
+            audioBindAttempts = 0;
         }
         status = problems.toString().trim();
     }
@@ -215,6 +319,45 @@ final class SessionSettings {
         if (refreshBound) unbind(refreshArgs, refreshConnection);
         refreshBound = false;
         refresh = null;
+    }
+
+    private void bindAudio() {
+        audioBindAttempts++;
+        ServiceConnection connection = new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder service) {
+                work.post(() -> {
+                    if (audioConnection != this) return;
+                    work.removeCallbacks(audioBindTimeout);
+                    audio = ICv10AudioRoute.Stub.asInterface(service);
+                    audioBindAttempts = 0;
+                    reconcile();
+                });
+            }
+
+            @Override public void onServiceDisconnected(ComponentName name) {
+                work.post(() -> {
+                    if (audioConnection != this) return;
+                    if (shizukuPaused) {
+                        audio = null;
+                        return;
+                    }
+                    resetAudioBinding();
+                    reconcile();
+                });
+            }
+        };
+        audioConnection = connection;
+        bind(audioArgs, connection);
+        work.postDelayed(audioBindTimeout, AUDIO_BIND_TIMEOUT_MS);
+    }
+
+    private void resetAudioBinding() {
+        work.removeCallbacks(audioBindTimeout);
+        ServiceConnection connection = audioConnection;
+        audioConnection = null;
+        audio = null;
+        activeAudio = null;
+        if (connection != null) unbind(audioArgs, connection);
     }
 
     private boolean bind(Shizuku.UserServiceArgs args, ServiceConnection connection) {
