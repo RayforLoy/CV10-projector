@@ -54,12 +54,12 @@ import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private static final int CAPTURE = 100, BLUETOOTH = 101, NOTIFICATIONS = 102, SHIZUKU = 103, BLUETOOTH_GRANT = 104;
-    private static final String[] HEAD_MODES = {"固定居中", "自动跟随", "悬浮"};
+    private static final String[] HEAD_MODES = {"居中", "跟随", "悬浮"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences options;
     private LinearLayout column, body;
     private TextView status, displayStatus, controller, permissionStatus;
-    private Button start, recenter, test, siemensStar, requestUsb, authorize, headMode;
+    private Button start, recenter, test, siemensStar, requestUsb, authorize;
     private final Shizuku.OnRequestPermissionResultListener shizukuResult = this::shizukuResult;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
@@ -95,8 +95,9 @@ public final class MainActivity extends Activity {
         addHeader();
 
         section("画面");
-        addProjectionModes();
-        toggle("沉浸模式", MirrorApp.AMBIENT_LIGHT, false);
+        addHeadMode();
+        addSurroundAngle();
+        toggle("沉浸模式", MirrorApp.AMBIENT_LIGHT, AmbientOptions.DEFAULT.enabled());
         addScreenSize("竖屏画面大小", MirrorApp.PORTRAIT_SIZE);
         SeekBar portraitOffset = addHeightOffset("竖屏高度偏移", MirrorApp.PORTRAIT_HEIGHT_OFFSET);
         addScreenSize("横屏画面大小", MirrorApp.LANDSCAPE_SIZE);
@@ -111,8 +112,10 @@ public final class MainActivity extends Activity {
         button("虚拟距离", this::distanceChoices);
         toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
 
+        expandableSection("色光设置", false);
+        addAmbientSettings();
+
         expandableSection("跟随与回正", MirrorApp.headMode(options) != MirrorApp.HeadMode.FIXED);
-        addHeadMode();
         hint("悬浮保持当前方向。用底部「重新居中」或长按 CF20 Home 回正。");
         slider("回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
                 0, Stabilizer.MAX_RETURN_DELAY_MS, " ms",
@@ -200,12 +203,10 @@ public final class MainActivity extends Activity {
     }
 
     private void addHeadMode() {
-        headMode = button(getString(R.string.head_mode, HEAD_MODES[MirrorApp.headMode(options).ordinal()]), () ->
-                choose("画面定位", HEAD_MODES, MirrorApp.headMode(options).ordinal(), index -> {
-                    options.edit().putString(MirrorApp.HEAD_MODE, MirrorApp.HeadMode.values()[index].name()).apply();
-                    headMode.setText(getString(R.string.head_mode, HEAD_MODES[index]));
-                    refreshStatus();
-                }));
+        addModeSelector(HEAD_MODES, MirrorApp.headMode(options).ordinal(), index -> {
+            options.edit().putString(MirrorApp.HEAD_MODE, MirrorApp.HeadMode.values()[index].name()).apply();
+            refreshStatus();
+        });
     }
 
     private void addActions(LinearLayout shell) {
@@ -230,24 +231,24 @@ public final class MainActivity extends Activity {
         shell.addView(actions, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void addProjectionModes() {
+    private void addModeSelector(String[] labels, int selected, IntConsumer changed) {
         RadioGroup modes = new RadioGroup(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         modes.setPadding(dp(3), dp(3), dp(3), dp(3));
         modes.setBackground(shape(R.color.projector_background, R.color.projector_outline, 14));
-        RadioButton flat = modeButton("平面");
-        RadioButton surround = modeButton("环幕");
-        modes.addView(flat, new RadioGroup.LayoutParams(0, -2, 1));
-        modes.addView(surround, new RadioGroup.LayoutParams(0, -2, 1));
+        for (String label : labels) {
+            modes.addView(modeButton(label), new RadioGroup.LayoutParams(0, -2, 1));
+        }
         body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
+        modes.check(modes.getChildAt(selected).getId());
+        modes.setOnCheckedChangeListener((group, id) -> {
+            int index = group.indexOfChild(group.findViewById(id));
+            if (index >= 0) changed.accept(index);
+        });
+    }
 
-        boolean curved = options.getBoolean(MirrorApp.SURROUND, MirrorApp.DEFAULT_SURROUND);
-        modes.check(curved ? surround.getId() : flat.getId());
-        LinearLayout parent = body;
-        LinearLayout controls = stack();
-        parent.addView(controls);
-        body = controls;
-        SeekBar angle = slider("环绕角", options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE),
+    private void addSurroundAngle() {
+        SeekBar angle = slider("环绕角", MirrorApp.surroundAngle(options),
                 0, ScreenProjection.MAX_SURROUND_ANGLE, "°",
                 selected -> options.edit().putInt(MirrorApp.SURROUND_ANGLE, selected).apply());
         hint("角度越大，两侧越向你弯曲。0° 为平面。");
@@ -255,13 +256,41 @@ public final class MainActivity extends Activity {
             angle.setProgress(ScreenProjection.DEFAULT_SURROUND_ANGLE);
             options.edit().putInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE).apply();
         });
-        body = parent;
-        controls.setVisibility(curved ? View.VISIBLE : View.GONE);
-        modes.setOnCheckedChangeListener((group, id) -> {
-            boolean checked = id == surround.getId();
-            controls.setVisibility(checked ? View.VISIBLE : View.GONE);
-            options.edit().putBoolean(MirrorApp.SURROUND, checked).apply();
+    }
+
+    private void addAmbientSettings() {
+        AmbientOptions ambient = MirrorApp.ambientOptions(options);
+        line("色光亮度映射");
+        addModeSelector(new String[]{"线性", "暗部提亮"}, ambient.liftDark() ? 1 : 0,
+                index -> options.edit().putBoolean(MirrorApp.AMBIENT_LIFT_DARK, index == 1).apply());
+        slider("色光亮度增益", ambient.gainPercent(), 0, AmbientOptions.MAX_GAIN_PERCENT, "%",
+                percent -> options.edit().putInt(MirrorApp.AMBIENT_GAIN, percent).apply());
+        slider("采样宽度", ambient.samplePercent(), 1, AmbientOptions.MAX_SAMPLE_PERCENT, "%",
+                percent -> options.edit().putInt(MirrorApp.AMBIENT_SAMPLE, percent).apply());
+        hint("从边缘向画面内取色，百分比按画面宽或高计算。");
+
+        line("色光宽度");
+        LinearLayout angle = stack();
+        LinearLayout ratio = stack();
+        addModeSelector(new String[]{"固定角度", "画面比例"}, ambient.relativeWidth() ? 1 : 0, index -> {
+            boolean relative = index == 1;
+            angle.setVisibility(relative ? View.GONE : View.VISIBLE);
+            ratio.setVisibility(relative ? View.VISIBLE : View.GONE);
+            options.edit().putBoolean(MirrorApp.AMBIENT_RELATIVE_WIDTH, relative).apply();
         });
+        LinearLayout parent = body;
+        parent.addView(angle);
+        parent.addView(ratio);
+        body = angle;
+        slider("色光角度", ambient.angleDegrees(), 1, AmbientOptions.MAX_ANGLE_DEGREES, "°",
+                degrees -> options.edit().putInt(MirrorApp.AMBIENT_ANGLE, degrees).apply());
+        body = ratio;
+        slider("色光比例", ambient.widthPercent(), 1, AmbientOptions.MAX_WIDTH_PERCENT, "%",
+                percent -> options.edit().putInt(MirrorApp.AMBIENT_WIDTH, percent).apply());
+        hint("每侧色光占画面相应宽或高的比例。");
+        body = parent;
+        angle.setVisibility(ambient.relativeWidth() ? View.GONE : View.VISIBLE);
+        ratio.setVisibility(ambient.relativeWidth() ? View.VISIBLE : View.GONE);
     }
 
     private void addScreenSize(String label, String preference) {

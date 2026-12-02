@@ -4,25 +4,36 @@ package org.cv10.mirror;
 /** Fits a plane or a horizontal cylinder to the same view bounds. */
 record ScreenProjection(float width, float height, float halfAngle, float inverseRadius,
                         float curvedHeight, float edgeX) {
-    private static final double AMBIENT_TANGENT = Math.tan(Math.toRadians(10)) / Optics.TANGENT_SPAN;
+    record Margin(double x, double top, double bottom) {
+        static final Margin NONE = new Margin(0, 0, 0);
+    }
 
     record Point(double x, double y) {
-        static final Point ZERO = new Point(0, 0);
+        boolean inside() { return inside(Margin.NONE); }
+        Point bounded() { return bounded(Margin.NONE); }
 
-        boolean inside() { return inside(ZERO); }
-        Point bounded() { return bounded(ZERO); }
-
-        boolean inside(Point margin) {
-            return x >= -margin.x && x <= 1 + margin.x && y >= -margin.y && y <= 1 + margin.y;
+        boolean inside(Margin margin) {
+            return x >= -margin.x && x <= 1 + margin.x && y >= -margin.top && y <= 1 + margin.bottom;
         }
 
-        Point bounded(Point margin) {
+        Point bounded(Margin margin) {
             return new Point(Orientation.clamp(x, -margin.x, 1 + margin.x),
-                    Orientation.clamp(y, -margin.y, 1 + margin.y));
+                    Orientation.clamp(y, -margin.top, 1 + margin.bottom));
         }
     }
 
-    Point ambientMargin() { return new Point(AMBIENT_TANGENT / width, AMBIENT_TANGENT / height); }
+    Margin angularMargin(int degrees, float yOffset) {
+        double radians = Math.toRadians(degrees);
+        // Measure the outward angle on each edge's centerline in the screen's reference pose.
+        return new Margin(tangentExtension(edgeX, radians) / width,
+                tangentExtension(curvedHeight * 0.5 - yOffset, radians) / curvedHeight,
+                tangentExtension(curvedHeight * 0.5 + yOffset, radians) / curvedHeight);
+    }
+
+    private static double tangentExtension(double slope, double radians) {
+        double rimAngle = Math.atan(slope * Optics.TANGENT_SPAN);
+        return Math.tan(rimAngle + radians) / Optics.TANGENT_SPAN - slope;
+    }
 
     // Same y-down tangent space and horizontal cylinder as the two eye shaders.
     Point projectAim(double slopeX, double slopeY, float yOffset) {

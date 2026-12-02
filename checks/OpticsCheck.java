@@ -30,6 +30,7 @@ public final class OpticsCheck {
         controllerAim();
         controllerAimAcrossLayouts();
         controllerAimInAmbientLight();
+        ambientWidthModes();
         floatingStaysUntilRecentered();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
@@ -297,7 +298,7 @@ public final class OpticsCheck {
         double angle = Math.toRadians(5);
         for (float aspect : new float[]{0.4f, 1f, 2.5f}) {
             ScreenProjection flat = ScreenProjection.fit(0.86f, aspect, 0);
-            ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0f, null, zero, ScreenProjection.Point.ZERO);
+            ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0f, null, zero, ScreenProjection.Margin.NONE);
             ControllerAim aim = new ControllerAim();
             aim.update(plane, zero);
             ScreenProjection.Point x = aim.update(plane, Orientation.fromYawPitch(-angle, 0));
@@ -308,7 +309,7 @@ public final class OpticsCheck {
             for (int curvature : new int[]{0, 1, 26, 90}) {
                 ScreenProjection screen = ScreenProjection.fit(0.65f, aspect, curvature);
                 for (float offset : new float[]{-0.3f, 0, 0.3f}) {
-                    ControllerAim.Frame frame = new ControllerAim.Frame(screen, offset, null, zero, ScreenProjection.Point.ZERO);
+                    ControllerAim.Frame frame = new ControllerAim.Frame(screen, offset, null, zero, ScreenProjection.Margin.NONE);
                     aim.reset();
                     aim.update(frame, screen.aimAt(new ScreenProjection.Point(0.5, 0.5), offset));
                     for (ScreenProjection.Point point : new ScreenProjection.Point[]{
@@ -322,7 +323,7 @@ public final class OpticsCheck {
         }
 
         ScreenProjection flat = ScreenProjection.fit(0.8f, 1, 0);
-        ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0, zero, zero, ScreenProjection.Point.ZERO);
+        ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0, zero, zero, ScreenProjection.Margin.NONE);
         ControllerAim aim = new ControllerAim();
         aim.update(plane, zero);
         Orientation outside = Orientation.towards(Optics.TANGENT_SPAN * 0.8, Optics.TANGENT_SPAN * 0.4);
@@ -340,7 +341,7 @@ public final class OpticsCheck {
         aim.reset();
         aim.update(plane, zero);
         Orientation head = Orientation.fromYawPitch(angle, 0);
-        ControllerAim.Frame anchored = new ControllerAim.Frame(flat, 0, head, head, ScreenProjection.Point.ZERO);
+        ControllerAim.Frame anchored = new ControllerAim.Frame(flat, 0, head, head, ScreenProjection.Margin.NONE);
         check(close(aim.update(anchored, zero).x(), 0.5), "head rotation does not move a stationary hand on an anchored screen");
     }
 
@@ -350,8 +351,8 @@ public final class OpticsCheck {
             ScreenProjection portrait = ScreenProjection.fit(0.42f, 0.45f, curvature);
             ScreenProjection landscape = ScreenProjection.fit(0.9f, 2.25f, curvature);
             float portraitOffset = -0.06f, landscapeOffset = 0.025f;
-            ControllerAim.Frame tall = new ControllerAim.Frame(portrait, portraitOffset, null, zero, ScreenProjection.Point.ZERO);
-            ControllerAim.Frame wide = new ControllerAim.Frame(landscape, landscapeOffset, null, zero, ScreenProjection.Point.ZERO);
+            ControllerAim.Frame tall = new ControllerAim.Frame(portrait, portraitOffset, null, zero, ScreenProjection.Margin.NONE);
+            ControllerAim.Frame wide = new ControllerAim.Frame(landscape, landscapeOffset, null, zero, ScreenProjection.Margin.NONE);
             ScreenProjection.Point center = new ScreenProjection.Point(0.5, 0.5);
             Orientation start = portrait.aimAt(center, portraitOffset);
             ControllerAim aim = new ControllerAim();
@@ -376,7 +377,7 @@ public final class OpticsCheck {
 
             Orientation trackedHead = Orientation.fromYawPitch(0.24, -0.10);
             ControllerAim.Frame wideTracked = new ControllerAim.Frame(landscape, landscapeOffset, trackedHead, zero,
-                    ScreenProjection.Point.ZERO);
+                    ScreenProjection.Margin.NONE);
             ScreenProjection.Point tracked = aim.update(wideTracked, hand);
             check(close(tracked.x(), landscapePoint.x()) && close(tracked.y(), landscapePoint.y()),
                     "first IMU sample during layout change preserves the original aim");
@@ -389,16 +390,16 @@ public final class OpticsCheck {
         for (float aspect : new float[]{0.44f, 2.25f}) {
             for (int curvature : new int[]{0, 1, 26, 90}) {
                 ScreenProjection screen = ScreenProjection.fit(0.65f, aspect, curvature);
-                ScreenProjection.Point margin = screen.ambientMargin();
                 float yOffset = -0.08f;
+                ScreenProjection.Margin margin = screen.angularMargin(10, yOffset);
                 ControllerAim.Frame on = new ControllerAim.Frame(screen, yOffset, null, zero, margin);
-                ControllerAim.Frame off = new ControllerAim.Frame(screen, yOffset, null, zero, ScreenProjection.Point.ZERO);
+                ControllerAim.Frame off = new ControllerAim.Frame(screen, yOffset, null, zero, ScreenProjection.Margin.NONE);
                 ControllerAim aim = new ControllerAim();
                 Orientation center = screen.aimAt(new ScreenProjection.Point(0.5, 0.5), yOffset);
                 aim.update(on, center);
 
-                Orientation top = screen.aimAt(new ScreenProjection.Point(0.5, -0.5 * margin.y()), yOffset);
-                check(close(aim.update(on, top).y(), -0.5 * margin.y()) && aim.pastEdge(),
+                Orientation top = screen.aimAt(new ScreenProjection.Point(0.5, -0.5 * margin.top()), yOffset);
+                check(close(aim.update(on, top).y(), -0.5 * margin.top()) && aim.pastEdge(),
                         "aim moves into the upper band and marks it outside content");
 
                 double rightRim = screen.edgeX();
@@ -421,6 +422,39 @@ public final class OpticsCheck {
                 check(close(aim.update(on, side).x(), 1 + 0.5 * margin.x()), "enabling updates the same aim ray");
             }
         }
+    }
+
+    private static void ambientWidthModes() {
+        AmbientOptions fixed = new AmbientOptions(true, true, 18, 100, false, 10, 22);
+        AmbientOptions ratio = new AmbientOptions(true, true, 18, 100, true, 10, 22);
+        for (float aspect : new float[]{0.42f, 1f, 2.25f}) {
+            for (int curvature : new int[]{0, 26, 90}) {
+                for (float offset : new float[]{-0.3f, 0, 0.3f}) {
+                    ScreenProjection screen = ScreenProjection.fit(0.9f, aspect, curvature);
+                    ScreenProjection.Margin angle = fixed.margin(screen, offset);
+                    checkAngle(screen.edgeX(), angle.x() * screen.width(), "each side uses ten more degrees");
+                    checkAngle(screen.curvedHeight() * 0.5 - offset, angle.top() * screen.curvedHeight(),
+                            "upper margin compensates for vertical offset");
+                    checkAngle(screen.curvedHeight() * 0.5 + offset, angle.bottom() * screen.curvedHeight(),
+                            "lower margin compensates for vertical offset");
+                    ScreenProjection.Margin proportional = ratio.margin(screen, offset);
+                    check(proportional.equals(new ScreenProjection.Margin(0.22, 0.22, 0.22)),
+                            "relative width keeps the same percentage in each direction");
+                    check(AmbientOptions.DEFAULT.margin(screen, offset).equals(ScreenProjection.Margin.NONE),
+                            "disabled ambient mode has no extension");
+                }
+            }
+        }
+        AmbientOptions clamped = new AmbientOptions(true, false, 0, 999, false, 90, -1);
+        check(clamped.samplePercent() == 1 && clamped.gainPercent() == AmbientOptions.MAX_GAIN_PERCENT
+                && clamped.angleDegrees() == AmbientOptions.MAX_ANGLE_DEGREES && clamped.widthPercent() == 1,
+                "stored ambient settings stay inside the slider ranges");
+    }
+
+    private static void checkAngle(double rim, double extra, String message) {
+        double before = Math.atan(rim * Optics.TANGENT_SPAN);
+        double after = Math.atan((rim + extra) * Optics.TANGENT_SPAN);
+        check(close(Math.toDegrees(after - before), 10), message);
     }
 
     private static void floatingStaysUntilRecentered() {

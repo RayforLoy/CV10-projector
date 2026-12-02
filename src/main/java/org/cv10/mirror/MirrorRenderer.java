@@ -45,7 +45,8 @@ final class MirrorRenderer {
         uniform samplerExternalOES phone;
         uniform sampler2D compensationReadout, ambientPalette;
         uniform mat4 textureTransform;
-        uniform vec2 size, cursor, ambientMargin;
+        uniform vec2 size, cursor;
+        uniform vec3 ambientMargin; // horizontal, above, below
         uniform vec4 surround; // half angle, inverse radius, height, horizontal view limit
         uniform float tangentSpan;
         uniform float eyeOffset, screenYOffset;
@@ -73,8 +74,7 @@ final class MirrorRenderer {
             return star * (1.0 - label.a) + label.rgb;
         }
 
-        vec3 ambientColor(vec2 uv, vec2 rim) {
-            vec2 distance = abs(uv - rim) / ambientMargin;
+        vec3 ambientColor(vec2 uv, vec2 rim, vec2 distance) {
             float horizontalSide = uv.x < 0.0 ? 0.625 : 0.875;
             float verticalSide = uv.y < 0.0 ? 0.125 : 0.375;
             vec3 color;
@@ -105,7 +105,8 @@ final class MirrorRenderer {
                     uv = vec2(0.5 + sign(rimPlane.x) * (0.5 + excess),
                               0.5 + (rimPlane.y - screenYOffset) / surround.z);
                 } else {
-                    vec2 limit = vec2(surround.w, 0.5 * size.y * (1.0 + 2.0 * ambientMargin.y));
+                    float verticalMargin = max(ambientMargin.y, ambientMargin.z);
+                    vec2 limit = vec2(surround.w, size.y * (0.5 + verticalMargin));
                     limit.y += (abs(screenYOffset) + 0.03) / edgeDepth;
                     limit += (abs(eyeOrigin.xy) + limit * abs(eyeOrigin.z)) / (edgeDepth - abs(eyeOrigin.z));
                     if (any(greaterThan(abs(slope), limit))) return vec3(0.0);
@@ -153,7 +154,8 @@ final class MirrorRenderer {
             }
             vec3 picture;
             if (outside) {
-                picture = any(greaterThan(beyond, ambientMargin)) ? vec3(0.0) : ambientColor(uv, rim);
+                vec2 margin = vec2(ambientMargin.x, uv.y < 0.5 ? ambientMargin.y : ambientMargin.z);
+                picture = any(greaterThan(beyond, margin)) ? vec3(0.0) : ambientColor(uv, rim, beyond / margin);
             } else {
                 vec2 st = (textureTransform * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
                 picture = texture2D(phone, st).rgb;
@@ -193,7 +195,8 @@ final class MirrorRenderer {
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
     private int fit, surround, eyeOffset, eyeOrigin, eyeToAnchor, screenYOffset, ambientMarginUniform;
     private int cursor, cursorVisible, cursorEffects, testEye, textureTransform, calibrationUniform;
-    private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed, ambientLight;
+    private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed;
+    private AmbientOptions ambientOptions = AmbientOptions.DEFAULT;
     private MirrorApp.HeadMode headMode = MirrorApp.HeadMode.FIXED;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
     private float cursorX, cursorY, rate = 90;
@@ -204,7 +207,7 @@ final class MirrorRenderer {
     private int surroundAngle;
     private float halfEyeSeparation;
     private ScreenProjection screen;
-    private ScreenProjection.Point ambientMargin;
+    private ScreenProjection.Margin ambientMargin;
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
@@ -272,7 +275,7 @@ final class MirrorRenderer {
 
     void options(MirrorApp.HeadMode headMode, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
                  int portraitHeightOffset, int landscapeHeightOffset, int surroundAngle, int distanceMeters,
-                 boolean ambientLight, int returnSpeed, int returnDelayMs) {
+                 AmbientOptions ambientOptions, int returnSpeed, int returnDelayMs) {
         work.post(() -> {
             if (this.headMode != headMode || this.calibration != calibration) stabilizer.recenter();
             if (this.calibration != calibration || this.portraitSize != portraitSize
@@ -287,10 +290,17 @@ final class MirrorRenderer {
             }
             this.portraitSize = portraitSize;
             this.landscapeSize = landscapeSize;
+            if (this.portraitHeightOffset != portraitHeightOffset || this.landscapeHeightOffset != landscapeHeightOffset) {
+                ambientMargin = null;
+            }
             this.portraitHeightOffset = portraitHeightOffset;
             this.landscapeHeightOffset = landscapeHeightOffset;
             this.surroundAngle = surroundAngle;
-            this.ambientLight = ambientLight;
+            if (!this.ambientOptions.equals(ambientOptions)) {
+                this.ambientOptions = ambientOptions;
+                ambientPalette.reset();
+                ambientMargin = null;
+            }
             halfEyeSeparation = ScreenProjection.halfEyeSeparation(distanceMeters);
             stabilizer.setReturnSpeed(returnSpeed);
             stabilizer.setReturnDelay(returnDelayMs);
@@ -462,8 +472,9 @@ final class MirrorRenderer {
             return;
         }
         lastDrawMs = SystemClock.uptimeMillis();
+        boolean ambient = ambientOptions.enabled() && !test;
         boolean animateAmbient = false;
-        if (ambientLight && !test) animateAmbient = ambientPalette.update(transform, lastDrawMs, newFrame);
+        if (ambient) animateAmbient = ambientPalette.update(transform, lastDrawMs, newFrame, ambientOptions);
         else ambientPalette.reset();
         GLES20.glUseProgram(program);
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
@@ -475,12 +486,13 @@ final class MirrorRenderer {
                 case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
                         sourceWidth / (float) sourceHeight, surroundAngle);
             };
-            ambientMargin = screen.ambientMargin();
+            ambientMargin = null;
         }
-        ScreenProjection.Point margin = ambientLight && !test ? ambientMargin : ScreenProjection.Point.ZERO;
-        GLES20.glUniform2f(ambientMarginUniform, (float) margin.x(), (float) margin.y());
         float yOffset = test ? 0 : ScreenProjection.verticalOffset(
                 portraitHeightOffset, landscapeHeightOffset, sourceWidth, sourceHeight);
+        if (ambient && ambientMargin == null) ambientMargin = ambientOptions.margin(screen, yOffset);
+        ScreenProjection.Margin margin = ambient ? ambientMargin : ScreenProjection.Margin.NONE;
+        GLES20.glUniform3f(ambientMarginUniform, (float) margin.x(), (float) margin.top(), (float) margin.bottom());
         GLES20.glUniform1f(screenYOffset, yOffset);
         GLES20.glUniform2f(fit, screen.width(), screen.height());
         GLES20.glUniform4f(surround, screen.halfAngle(), screen.inverseRadius(), screen.curvedHeight(), screen.edgeX());

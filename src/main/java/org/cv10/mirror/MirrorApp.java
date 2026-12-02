@@ -30,9 +30,15 @@ public final class MirrorApp extends Application {
     static final String LANDSCAPE_HEIGHT_OFFSET = "landscapeHeightOffset";
     static final String VIEW_DISTANCE = "viewDistance";
     static final String SHOW_TOUCHES = "showTouches";
-    static final String SURROUND = "surround";
+    private static final String LEGACY_SURROUND = "surround";
     static final String SURROUND_ANGLE = "surroundAngle";
     static final String AMBIENT_LIGHT = "ambientLight";
+    static final String AMBIENT_LIFT_DARK = "ambientLiftDark";
+    static final String AMBIENT_SAMPLE = "ambientSamplePercent";
+    static final String AMBIENT_GAIN = "ambientGainPercent";
+    static final String AMBIENT_RELATIVE_WIDTH = "ambientRelativeWidth";
+    static final String AMBIENT_ANGLE = "ambientAngleDegrees";
+    static final String AMBIENT_WIDTH = "ambientWidthPercent";
     static final String COMPENSATION_PX = "horizontalCompensationPx";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
@@ -46,7 +52,6 @@ public final class MirrorApp extends Application {
     static final int DEFAULT_HEIGHT_OFFSET = -6;
     static final int DEFAULT_COMPENSATION_PX = 2;
     static final boolean DEFAULT_FOLLOW = true;
-    static final boolean DEFAULT_SURROUND = true;
     static final boolean DEFAULT_SHOW_TOUCHES = true;
     static final String DEFAULT_AUDIO = "usb";
 
@@ -70,6 +75,21 @@ public final class MirrorApp extends Application {
         return ScreenProjection.clampHeightOffset(options.getInt(preference, DEFAULT_HEIGHT_OFFSET));
     }
 
+    static int surroundAngle(SharedPreferences options) {
+        return ScreenProjection.clampAngle(options.getInt(SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE));
+    }
+
+    static AmbientOptions ambientOptions(SharedPreferences options) {
+        AmbientOptions defaults = AmbientOptions.DEFAULT;
+        return new AmbientOptions(options.getBoolean(AMBIENT_LIGHT, defaults.enabled()),
+                options.getBoolean(AMBIENT_LIFT_DARK, defaults.liftDark()),
+                options.getInt(AMBIENT_SAMPLE, defaults.samplePercent()),
+                options.getInt(AMBIENT_GAIN, defaults.gainPercent()),
+                options.getBoolean(AMBIENT_RELATIVE_WIDTH, defaults.relativeWidth()),
+                options.getInt(AMBIENT_ANGLE, defaults.angleDegrees()),
+                options.getInt(AMBIENT_WIDTH, defaults.widthPercent()));
+    }
+
     static String phoneRate(SharedPreferences options, Display display) {
         if (options.contains(PHONE)) return options.getString(PHONE, "");
         if (display != null) {
@@ -90,6 +110,10 @@ public final class MirrorApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         SharedPreferences options = options(this);
+        if (options.contains(LEGACY_SURROUND)) {
+            int angle = options.getBoolean(LEGACY_SURROUND, true) ? surroundAngle(options) : 0;
+            options.edit().putInt(SURROUND_ANGLE, angle).remove(LEGACY_SURROUND).apply();
+        }
         int pixels = compensationPixels(options);
         if (pixels != options.getInt(COMPENSATION_PX, DEFAULT_COMPENSATION_PX)) {
             options.edit().putInt(COMPENSATION_PX, pixels).apply();

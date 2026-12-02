@@ -58,8 +58,9 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         switch (key) {
             case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
-                    MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
-                    MirrorApp.AMBIENT_LIGHT, MirrorApp.COMPENSATION_PX -> applyPictureOptions();
+                    MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND_ANGLE, MirrorApp.COMPENSATION_PX,
+                    MirrorApp.AMBIENT_LIGHT, MirrorApp.AMBIENT_LIFT_DARK, MirrorApp.AMBIENT_SAMPLE, MirrorApp.AMBIENT_GAIN,
+                    MirrorApp.AMBIENT_RELATIVE_WIDTH, MirrorApp.AMBIENT_ANGLE, MirrorApp.AMBIENT_WIDTH -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
             case MirrorApp.CF20_PAD_SPEED, MirrorApp.CF20_TRIGGER_ANGLE_TENTHS -> applyMouseOptions();
             default -> applyOptions();
@@ -360,15 +361,13 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private void applyPictureOptions() {
         if (renderer == null || ending) return;
         MirrorApp.HeadMode mode = MirrorApp.headMode(options);
-        int angle = options.getBoolean(MirrorApp.SURROUND, MirrorApp.DEFAULT_SURROUND)
-                ? options.getInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE) : 0;
         renderer.options(mode, calibration, MirrorApp.compensationPixels(options),
                 MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
                 MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),
                 MirrorApp.heightOffset(options, MirrorApp.PORTRAIT_HEIGHT_OFFSET),
                 MirrorApp.heightOffset(options, MirrorApp.LANDSCAPE_HEIGHT_OFFSET),
-                angle, options.getInt(MirrorApp.VIEW_DISTANCE, 0),
-                options.getBoolean(MirrorApp.AMBIENT_LIGHT, false),
+                MirrorApp.surroundAngle(options), options.getInt(MirrorApp.VIEW_DISTANCE, 0),
+                MirrorApp.ambientOptions(options),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));
         if (headset != null) headset.setTracking(tracksHead());

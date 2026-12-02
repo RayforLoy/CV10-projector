@@ -3,7 +3,7 @@ package org.cv10.mirror;
 
 final class ControllerAim {
     record Frame(ScreenProjection screen, float yOffset, Orientation head, Orientation eyeToScreen,
-                 ScreenProjection.Point margin) {}
+                 ScreenProjection.Margin margin) {}
     private static final ScreenProjection.Point CENTER = new ScreenProjection.Point(0.5, 0.5);
 
     private Orientation worldFromController;
@@ -11,7 +11,7 @@ final class ControllerAim {
     private Orientation lastHead;
     private ScreenProjection lastScreen;
     private float lastYOffset;
-    private ScreenProjection.Point margin = ScreenProjection.Point.ZERO;
+    private ScreenProjection.Margin margin = ScreenProjection.Margin.NONE;
     private ScreenProjection.Point cursor = CENTER;
     private ScreenProjection.Point previousRay;
 
@@ -23,7 +23,7 @@ final class ControllerAim {
         lastScreen = null;
         previousRay = null;
         pastEdge = pastAimBoundary = false;
-        margin = ScreenProjection.Point.ZERO;
+        margin = ScreenProjection.Margin.NONE;
         cursor = CENTER;
     }
 
