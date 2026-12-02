@@ -42,6 +42,8 @@ public final class MirrorApp extends Application {
     static final String COMPENSATION_PX = "horizontalCompensationPx";
     static final String NASAL_TOP = "nasalTopKeystonePercent";
     static final String NASAL_BOTTOM = "nasalBottomKeystonePercent";
+    static final String EYE_POSITION_LEFT = "eyePositionLeftV1";
+    static final String EYE_POSITION_RIGHT = "eyePositionRightV1";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
     static final String AUDIO = "audio";
@@ -112,6 +114,12 @@ public final class MirrorApp extends Application {
 
     static int nasalKeystone(SharedPreferences options, String key) {
         return Optics.clampKeystone(options.getInt(key, 0));
+    }
+
+    static EyePositionCalibration.Setup eyePosition(SharedPreferences options) {
+        return new EyePositionCalibration.Setup(
+                EyePositionCalibration.decode(options.getString(EYE_POSITION_LEFT, "")),
+                EyePositionCalibration.decode(options.getString(EYE_POSITION_RIGHT, "")), -1, -1);
     }
 
     static int headsetBrightness(SharedPreferences options) {

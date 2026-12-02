@@ -57,6 +57,8 @@ final class MirrorRenderer {
         uniform vec3 eyeOrigin; // horizontal and vertical in tangent units, forward in screen depths
         uniform float cursorVisible, testEye;
         uniform vec2 cursorEffects;
+        uniform vec2 eyePositionPoint;
+        uniform float eyePositionEye;
         uniform int calibrationPattern;
         varying highp vec3 red, green, blue;
 
@@ -110,6 +112,7 @@ final class MirrorRenderer {
         }
 
         vec3 paint(vec3 ray) {
+            if (calibrationPattern == 4 && abs(testEye - eyePositionEye) > 0.5) return vec3(0.0);
             if (ray.z <= 0.0001) return vec3(0.0);
             vec2 slope = ray.xy / ray.z - vec2(eyeOffset, 0.0);
             vec2 apex = eyeOrigin.xy + slope * (1.0 - eyeOrigin.z);
@@ -149,6 +152,14 @@ final class MirrorRenderer {
             vec2 rim = clamp(uv, 0.0, 1.0);
             vec2 beyond = abs(uv - rim);
             bool outside = any(greaterThan(beyond, vec2(0.0)));
+            if (calibrationPattern == 4) {
+                vec2 d = abs(uv - eyePositionPoint) * size;
+                float radius = length(d);
+                bool ring = abs(radius - 0.017) < 0.0022;
+                bool crosshair = max(d.x, d.y) < 0.009 && min(d.x, d.y) < 0.0015;
+                if (ring || crosshair) return vec3(1.0, 0.76, 0.15);
+                return outside ? vec3(0.0) : checkerboard(uv);
+            }
             if (outside && ambientMargin.x == 0.0) return vec3(0.0);
             if (calibrationPattern == 2) return ipdChart(uv);
             if (calibrationPattern == 3) return checkerboard(uv);
@@ -219,6 +230,7 @@ final class MirrorRenderer {
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
     private int fit, surround, eyeOffset, eyeOrigin, eyeToAnchor, screenYOffset, ambientMarginUniform;
     private int cursor, cursorVisible, cursorEffects, testEye, textureTransform, calibrationUniform;
+    private int eyePositionEye, eyePositionPoint;
     private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed;
     private AmbientOptions ambientOptions = AmbientOptions.DEFAULT;
     private MirrorApp.HeadMode headMode = MirrorApp.HeadMode.FIXED;
@@ -226,7 +238,8 @@ final class MirrorRenderer {
     private float cursorX, cursorY;
     private int compensationPixels;
     private int nasalTop, nasalBottom;
-    private boolean meshDirty = true;
+    private int dirtyMeshes = 0b11;
+    private EyePositionCalibration.Setup eyePosition = EyePositionCalibration.DEFAULT;
     private int portraitSize = MirrorApp.DEFAULT_PORTRAIT_SIZE, landscapeSize = MirrorApp.DEFAULT_LANDSCAPE_SIZE;
     private int portraitHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
     private int landscapeHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
@@ -302,7 +315,8 @@ final class MirrorRenderer {
 
     void options(MirrorApp.HeadMode headMode, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
                  int portraitHeightOffset, int landscapeHeightOffset, int surroundAngle, int distanceMeters,
-                 AmbientOptions ambientOptions, int returnSpeed, int returnDelayMs, int nasalTop, int nasalBottom) {
+                 AmbientOptions ambientOptions, int returnSpeed, int returnDelayMs, int nasalTop, int nasalBottom,
+                 EyePositionCalibration.Setup eyePosition) {
         work.post(() -> {
             if (this.headMode != headMode || this.calibration != calibration) stabilizer.recenter();
             if (this.calibration != calibration || this.portraitSize != portraitSize
@@ -314,8 +328,12 @@ final class MirrorRenderer {
             if (this.nasalTop != nasalTop || this.nasalBottom != nasalBottom) {
                 this.nasalTop = nasalTop;
                 this.nasalBottom = nasalBottom;
-                meshDirty = true;
+                dirtyMeshes = 0b11;
             }
+            for (int eye = 0; eye < mesh.length; eye++) {
+                if (!this.eyePosition.forEye(eye).equals(eyePosition.forEye(eye))) dirtyMeshes |= 1 << eye;
+            }
+            this.eyePosition = eyePosition;
             compensationPixels = Optics.clampCompensation(pixels);
             for (int eye = 0; eye < eyeOffsets.length; eye++) {
                 eyeOffsets[eye] = Optics.compensationOffset(compensationPixels, eye);
@@ -397,6 +415,8 @@ final class MirrorRenderer {
         cursorEffects = uniform("cursorEffects");
         testEye = uniform("testEye");
         calibrationUniform = uniform("calibrationPattern");
+        eyePositionEye = uniform("eyePositionEye");
+        eyePositionPoint = uniform("eyePositionPoint");
         textureTransform = uniform("textureTransform");
         ambientMarginUniform = uniform("ambientMargin");
         GLES20.glUniform1i(uniform("compensationReadout"), CompensationReadout.TEXTURE_UNIT);
@@ -407,12 +427,13 @@ final class MirrorRenderer {
 
     private void uploadMesh() {
         for (int eye = 0; eye < mesh.length; eye++) {
-            Optics.fillMesh(meshScratch, eye, nasalTop, nasalBottom);
+            if ((dirtyMeshes & (1 << eye)) == 0) continue;
+            Optics.fillMesh(meshScratch, eye, nasalTop, nasalBottom, eyePosition.forEye(eye));
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, meshScratch.remaining() * Float.BYTES,
                     meshScratch, GLES20.GL_STATIC_DRAW);
         }
-        meshDirty = false;
+        dirtyMeshes = 0;
     }
 
     private void createCapture() {
@@ -531,7 +552,8 @@ final class MirrorRenderer {
             screen = switch (calibration) {
                 case EYE_GRID -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.55f, 0);
                 case SIEMENS_STAR -> ScreenProjection.fit(0.72f, 1f, 0);
-                case CHECKERBOARD -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.5f, 0);
+                case CHECKERBOARD, EYE_POSITION -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE),
+                        EyePositionCalibration.CHART_ASPECT, 0);
                 case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
                         sourceWidth / (float) sourceHeight, surroundAngle);
             };
@@ -558,8 +580,14 @@ final class MirrorRenderer {
         GLES20.glUniform1f(cursorVisible, pointer && !test ? 1 : 0);
         GLES20.glUniform2f(cursorEffects, pointerAtEdge ? 1 : 0, pointerPressed ? 1 : 0);
         GLES20.glUniform1i(calibrationUniform, calibration.shaderValue);
+        if (calibration == CalibrationPattern.EYE_POSITION) {
+            int point = eyePosition.point(), steps = EyePositionCalibration.SIDE - 1;
+            GLES20.glUniform1f(eyePositionEye, eyePosition.eye());
+            GLES20.glUniform2f(eyePositionPoint, (point % EyePositionCalibration.SIDE) / (float) steps,
+                    (point / EyePositionCalibration.SIDE) / (float) steps);
+        }
         if (calibration == CalibrationPattern.SIEMENS_STAR) compensationReadout.update(compensationPixels);
-        if (meshDirty) uploadMesh();
+        if (dirtyMeshes != 0) uploadMesh();
         for (int eye = 0; eye < mesh.length; eye++) {
             GLES20.glUniform1f(eyeOffset, eyeOffsets[eye]);
             // The first matrix column rotates the horizontal eye separation into the anchor's frame.

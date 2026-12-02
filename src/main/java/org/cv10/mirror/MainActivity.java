@@ -61,6 +61,9 @@ public final class MainActivity extends Activity {
     private LinearLayout column, body;
     private TextView status, displayStatus, controller, permissionStatus;
     private Button start, recenter, test, siemensStar, checkerboard, requestUsb, authorize, headsetBrightness;
+    private Button eyePosition;
+    private SeekBar horizontalCompensation, nasalTopCompensation, nasalBottomCompensation;
+    private EyePositionEditor eyePositionEditor;
     private final Shizuku.OnRequestPermissionResultListener shizukuResult = this::shizukuResult;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
@@ -129,17 +132,18 @@ public final class MainActivity extends Activity {
         expandableSection("双眼校准", false);
         test = button("双眼校准图", () -> toggleCalibration(CalibrationPattern.EYE_GRID));
         siemensStar = button("西门子星图（瞳距校准）", () -> toggleCalibration(CalibrationPattern.SIEMENS_STAR));
-        slider("双眼水平补偿", MirrorApp.compensationPixels(options),
+        horizontalCompensation = slider("双眼水平补偿", MirrorApp.compensationPixels(options),
                 -Optics.MAX_COMPENSATION_PX, Optics.MAX_COMPENSATION_PX, " px",
                 selected -> options.edit().putInt(MirrorApp.COMPENSATION_PX, selected).apply());
         hint("每眼面板像素偏移。负值向内，正值向外。");
+        eyePosition = button("静态眼位校准", this::editEyePosition);
         checkerboard = button("棋盘格（投影畸变校准）", () -> toggleCalibration(CalibrationPattern.CHECKERBOARD));
-        SeekBar nasalTop = addNasalKeystone("鼻侧上角补偿", MirrorApp.NASAL_TOP);
-        SeekBar nasalBottom = addNasalKeystone("鼻侧下角补偿", MirrorApp.NASAL_BOTTOM);
+        nasalTopCompensation = addNasalKeystone("鼻侧上角补偿", MirrorApp.NASAL_TOP);
+        nasalBottomCompensation = addNasalKeystone("鼻侧下角补偿", MirrorApp.NASAL_BOTTOM);
         hint("一次观察一只眼。以棋盘格中线为准，把上下边各自调平。两眼的鼻侧角镜像联动，负值将对应边角向中心收。");
         button("投影补偿归零", () -> {
-            nasalTop.setProgress(0);
-            nasalBottom.setProgress(0);
+            nasalTopCompensation.setProgress(0);
+            nasalBottomCompensation.setProgress(0);
             options.edit().putInt(MirrorApp.NASAL_TOP, 0).putInt(MirrorApp.NASAL_BOTTOM, 0).apply();
         });
 
@@ -374,6 +378,11 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onStop() {
+        if (eyePositionEditor != null) eyePositionEditor.dismiss();
+        super.onStop();
+    }
+
     @Override protected void onDestroy() {
         Shizuku.removeRequestPermissionResultListener(shizukuResult);
         stopScan();
@@ -415,6 +424,8 @@ public final class MainActivity extends Activity {
         updateText(checkerboard, pattern == CalibrationPattern.CHECKERBOARD ? "结束棋盘格校准" : "棋盘格（投影畸变校准）");
         test.setEnabled(session != null);
         siemensStar.setEnabled(session != null);
+        eyePosition.setEnabled(session != null);
+        if (session == null && eyePositionEditor != null) eyePositionEditor.dismiss();
         checkerboard.setEnabled(session != null);
         String address = options.getString(MirrorApp.CF20, "");
         String connection = address.isEmpty() ? "未选择手柄"
@@ -426,6 +437,26 @@ public final class MainActivity extends Activity {
     private void toggleCalibration(CalibrationPattern pattern) {
         if (MirrorService.running != null) MirrorService.running.toggleCalibration(pattern);
         refreshStatus();
+    }
+
+    private void editEyePosition() {
+        MirrorService session = MirrorService.running;
+        if (session == null || eyePositionEditor != null) return;
+        eyePositionEditor = new EyePositionEditor(this, MirrorApp.eyePosition(options),
+                session::previewEyePosition, saved -> {
+                    options.edit().putString(MirrorApp.EYE_POSITION_LEFT, saved.left().encode())
+                            .putString(MirrorApp.EYE_POSITION_RIGHT, saved.right().encode())
+                            .putInt(MirrorApp.COMPENSATION_PX, 0)
+                            .putInt(MirrorApp.NASAL_TOP, 0).putInt(MirrorApp.NASAL_BOTTOM, 0).apply();
+                    horizontalCompensation.setProgress(0);
+                    nasalTopCompensation.setProgress(0);
+                    nasalBottomCompensation.setProgress(0);
+                }, () -> {
+                    eyePositionEditor = null;
+                    session.finishEyePosition();
+                    refreshStatus();
+                });
+        eyePositionEditor.show();
     }
 
     private static void updateText(TextView view, String value) {

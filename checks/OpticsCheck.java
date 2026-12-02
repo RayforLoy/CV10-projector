@@ -22,6 +22,7 @@ public final class OpticsCheck {
         check(uv.get(0) == 0.5f && uv.get(1) < 0.5, "right optical center bias");
         checkCompensation();
         checkKeystone();
+        checkEyePosition();
         checkSurround();
         checkViewOptions();
         controllerButtonFlags();
@@ -137,6 +138,51 @@ public final class OpticsCheck {
             Optics.fillMesh(adjusted, eye, 0, 0);
             check(original.equals(adjusted), "resetting the reused buffer restores the original mesh exactly");
         }
+    }
+
+    private static void checkEyePosition() {
+        int nose = 2 * EyePositionCalibration.SIDE + 4;
+        EyePositionCalibration adjusted = EyePositionCalibration.EMPTY
+                .withOffset(nose, 0, -50).withOffset(nose, 1, 35);
+        check(adjusted.withOffset(EyePositionCalibration.CENTER, 0, 80) == adjusted,
+                "the central alignment point cannot move");
+        check(EyePositionCalibration.decode(adjusted.encode()).equals(adjusted),
+                "horizontal and vertical offsets survive storage");
+        check(EyePositionCalibration.decode(adjusted.encode() + ",0").isEmpty(),
+                "malformed saved offsets restore the stock mesh");
+        check(EyePositionCalibration.EMPTY.withOffset(nose, 0, 80).offset(nose, 0) == 65,
+                "isolated adjustments are limited by adjacent points");
+
+        double[] value = new double[2];
+        adjusted.displacement(1, 0.5, value);
+        check(close(value[0], -0.05) && close(value[1], 0.035),
+                "the nasal point moves left and down");
+        adjusted.inverse(0.95, 0.535, value);
+        check(close(value[0], 1) && close(value[1], 0.5),
+                "the corrected nasal point samples its original position");
+        for (int row = -2; row <= 22; row++) {
+            for (int column = -2; column <= 22; column++) {
+                double u = column / 20.0, v = row / 20.0;
+                adjusted.displacement(u, v, value);
+                adjusted.inverse(u + value[0], v + value[1], value);
+                check(close(value[0], u) && close(value[1], v), "2D warp is invertible across both axes");
+            }
+        }
+
+        FloatBuffer stock = Optics.mesh(0), combined = Optics.mesh(0);
+        Optics.fillMesh(combined, 0, 0, 0, adjusted);
+        boolean changedU = false, changedV = false;
+        for (int i = 0; i < stock.limit(); i += 8) {
+            check(stock.get(i) == combined.get(i) && stock.get(i + 1) == combined.get(i + 1),
+                    "eye position keeps the stock panel geometry");
+            for (int channel = 2; channel < 8; channel += 2) {
+                changedU |= stock.get(i + channel) != combined.get(i + channel);
+                changedV |= stock.get(i + channel + 1) != combined.get(i + channel + 1);
+            }
+        }
+        check(changedU && changedV, "the combined RGB mesh adjusts both axes");
+        Optics.fillMesh(combined, 0, 0, 0, EyePositionCalibration.EMPTY);
+        check(stock.equals(combined), "resetting eye position restores the stock UVs exactly");
     }
 
     private static void checkSurround() {

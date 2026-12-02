@@ -54,48 +54,61 @@ final class Optics {
     }
 
     static void fillMesh(FloatBuffer result, int eye, int nasalTop, int nasalBottom) {
+        fillMesh(result, eye, nasalTop, nasalBottom, EyePositionCalibration.EMPTY);
+    }
+
+    static void fillMesh(FloatBuffer result, int eye, int nasalTop, int nasalBottom, EyePositionCalibration field) {
         double top = clampKeystone(nasalTop) / 100.0;
         double bottom = clampKeystone(nasalBottom) / 100.0;
+        double[] adjusted = field.isEmpty() ? null : new double[2];
         result.clear();
         for (int row = 0; row < STEPS; row++) {
             double upperV = row / (double) STEPS;
             double lowerV = (row + 1) / (double) STEPS;
             if (row > 0) {
                 // Degenerate triangles join adjacent rows in one strip.
-                vertex(result, eye, 1, (row - 1) / (double) STEPS, top, bottom);
-                vertex(result, eye, 0, lowerV, top, bottom);
+                vertex(result, eye, 1, (row - 1) / (double) STEPS, top, bottom, field, adjusted);
+                vertex(result, eye, 0, lowerV, top, bottom, field, adjusted);
             }
             for (int column = 0; column <= STEPS; column++) {
                 double u = column / (double) STEPS;
                 // Match the diagonal of the OEM index buffer in both rotated panels.
-                vertex(result, eye, u, lowerV, top, bottom);
-                vertex(result, eye, u, upperV, top, bottom);
+                vertex(result, eye, u, lowerV, top, bottom, field, adjusted);
+                vertex(result, eye, u, upperV, top, bottom, field, adjusted);
             }
         }
         result.flip();
     }
 
-    private static void vertex(FloatBuffer target, int eye, double u, double v, double top, double bottom) {
+    private static void vertex(FloatBuffer target, int eye, double u, double v, double top, double bottom,
+                               EyePositionCalibration field, double[] adjusted) {
         // The left and right LCDs are mounted with opposite quarter turns.
         double panelX = eye == 0 ? v : 1 - v;
         double panelY = eye == 0 ? 1 - u : u;
         target.put((float) (panelX + eye - 1)).put((float) (1 - 2 * panelY));
         for (int channel = 0; channel < RADII.length; channel++) {
-            uv(target, eye, channel, u, v, top, bottom);
+            uv(target, eye, channel, u, v, top, bottom, field, adjusted);
         }
     }
 
     static void uv(FloatBuffer target, int eye, int channel, double u, double v) {
-        uv(target, eye, channel, u, v, 0, 0);
+        uv(target, eye, channel, u, v, 0, 0, EyePositionCalibration.EMPTY, null);
     }
 
     private static void uv(FloatBuffer target, int eye, int channel, double u, double v,
-                           double top, double bottom) {
+                           double top, double bottom, EyePositionCalibration field, double[] adjusted) {
         double x = (u - 0.5) * EYE_WIDTH_METERS + (eye == 0 ? PIXEL_METERS : 0);
         double y = (0.5 - v) * EYE_WIDTH_METERS + (eye == 1 ? PIXEL_METERS : 0);
         double factor = distortionFactor(x * x + y * y, RADII[channel]);
         double lensU = 0.5 + x * factor;
         double lensV = 0.5 - y * factor;
+        if (adjusted != null) {
+            float chartWidth = screenExtent(DEFAULT_SCREEN_SIZE);
+            float chartHeight = chartWidth / EyePositionCalibration.CHART_ASPECT;
+            field.inverse(0.5 + (lensU - 0.5) / chartWidth, 0.5 + (lensV - 0.5) / chartHeight, adjusted);
+            lensU = 0.5 + (adjusted[0] - 0.5) * chartWidth;
+            lensV = 0.5 + (adjusted[1] - 0.5) * chartHeight;
+        }
         target.put((float) lensU).put((float) keystoneV(eye, lensU, lensV, top, bottom));
     }
 
