@@ -7,7 +7,7 @@ record AmbientOptions(boolean enabled, boolean liftDark, int samplePercent, int 
     static final int MAX_GAIN_PERCENT = 500;
     static final int MAX_ANGLE_DEGREES = 25;
     static final int MAX_WIDTH_PERCENT = 60;
-    static final AmbientOptions DEFAULT = new AmbientOptions(false, true, 18, 100, false, 10, 20);
+    static final AmbientOptions DEFAULT = new AmbientOptions(true, false, 10, 300, false, 25, 60);
 
     AmbientOptions {
         samplePercent = Math.min(MAX_SAMPLE_PERCENT, Math.max(1, samplePercent));

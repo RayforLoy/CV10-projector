@@ -49,9 +49,11 @@ public final class MirrorApp extends Application {
     static final String KEEP_ON = "keepOn";
     static final String CF20 = "controllerAddress";
 
-    static final int DEFAULT_PORTRAIT_SIZE = 47;
+    static final int DEFAULT_PORTRAIT_SIZE = 50;
     static final int DEFAULT_LANDSCAPE_SIZE = 90;
     static final int DEFAULT_HEIGHT_OFFSET = -6;
+    static final int DEFAULT_PHONE_BRIGHTNESS = 44;
+    private static final int DEFAULT_HEADSET_BRIGHTNESS = 4; // The fifth hardware level.
     static final boolean DEFAULT_FOLLOW = true;
     static final boolean DEFAULT_SHOW_TOUCHES = true;
     static final String DEFAULT_AUDIO = "usb";
@@ -133,7 +135,7 @@ public final class MirrorApp extends Application {
     }
 
     static int headsetBrightness(SharedPreferences options) {
-        int saved = options.getInt(HEADSET_BRIGHTNESS, -1);
+        int saved = options.getInt(HEADSET_BRIGHTNESS, DEFAULT_HEADSET_BRIGHTNESS);
         return saved >= 0 && saved <= Headset.BRIGHTNESS_MAX ? saved : -1;
     }
 

@@ -11,7 +11,7 @@ import android.view.ViewConfiguration;
 
 final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseable {
     static final int MIN_PAD_SPEED = 25;
-    static final int DEFAULT_PAD_SPEED = 80;
+    static final int DEFAULT_PAD_SPEED = 65;
     static final int MAX_PAD_SPEED = 250;
     private static final int REPORT_TIMEOUT_MS = 400;
     private static final int HOME_COMBO_MS = 350;

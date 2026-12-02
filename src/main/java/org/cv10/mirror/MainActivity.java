@@ -663,7 +663,7 @@ public final class MainActivity extends Activity {
     }
 
     private void brightnessChoices() {
-        int brightness = options.getInt(MirrorApp.BRIGHTNESS, -1);
+        int brightness = options.getInt(MirrorApp.BRIGHTNESS, MirrorApp.DEFAULT_PHONE_BRIGHTNESS);
         choose("投屏后手机亮度", new String[]{"保留原亮度", "系统最低", "自定义"},
                 brightness < 0 ? 0 : brightness == 1 ? 1 : 2, index -> {
                     if (index < 2) {

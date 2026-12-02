@@ -237,7 +237,7 @@ final class SessionSettings {
             route = audioChoice;
         }
         boolean touches = session && options.getBoolean(MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
-        int brightness = session ? options.getInt(MirrorApp.BRIGHTNESS, -1) : -1;
+        int brightness = session ? options.getInt(MirrorApp.BRIGHTNESS, MirrorApp.DEFAULT_PHONE_BRIGHTNESS) : -1;
         boolean keepOn = session && options.getBoolean(MirrorApp.KEEP_ON, true);
         StringBuilder problems = new StringBuilder();
         try {

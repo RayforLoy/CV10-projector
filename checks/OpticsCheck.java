@@ -511,6 +511,7 @@ public final class OpticsCheck {
     private static void ambientWidthModes() {
         AmbientOptions fixed = new AmbientOptions(true, true, 18, 100, false, 10, 22);
         AmbientOptions ratio = new AmbientOptions(true, true, 18, 100, true, 10, 22);
+        AmbientOptions disabled = new AmbientOptions(false, true, 18, 100, false, 10, 22);
         for (float aspect : new float[]{0.42f, 1f, 2.25f}) {
             for (int curvature : new int[]{0, 26, 90}) {
                 for (float offset : new float[]{-0.3f, 0, 0.3f}) {
@@ -524,7 +525,7 @@ public final class OpticsCheck {
                     ScreenProjection.Margin proportional = ratio.margin(screen, offset);
                     check(proportional.equals(new ScreenProjection.Margin(0.22, 0.22, 0.22)),
                             "relative width keeps the same percentage in each direction");
-                    check(AmbientOptions.DEFAULT.margin(screen, offset).equals(ScreenProjection.Margin.NONE),
+                    check(disabled.margin(screen, offset).equals(ScreenProjection.Margin.NONE),
                             "disabled ambient mode has no extension");
                 }
             }
