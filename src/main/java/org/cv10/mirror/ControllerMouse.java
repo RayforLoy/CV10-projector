@@ -25,14 +25,14 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
     private final ControllerTouchpad touchpad = new ControllerTouchpad();
     private final TriggerDrag trigger = new TriggerDrag();
     private final int touchSlop, minFlingVelocity;
-    private final Runnable timeout = this::pauseInput;
+    private final Runnable timeout = this::checkInputTimeout;
     private final Runnable homeHold = this::holdHome;
     private final Runnable homeTap = () -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME);
     private boolean initialized, homeLong, homeCombo, padActive;
     private boolean triggerEdge;
     private ScreenProjection.Point triggerPoint;
     private boolean lastPadTouched, suppressPad;
-    private boolean closed, visible, calibrating, connected, cursorSent, lastEdge, lastPressed;
+    private boolean closed, visible, calibrating, connected, cursorSent, lastEdge, lastPressed, timeoutScheduled;
     private int lastButtons;
     private long lastReportMs;
     private float x = 0.5f, y = 0.5f, lastX, lastY;
@@ -82,8 +82,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         if (closed || sample.report == null) return;
         lastReportMs = SystemClock.uptimeMillis();
         if (calibrating || width <= 0 || height <= 0) return;
-        main.removeCallbacks(timeout);
-        main.postDelayed(timeout, REPORT_TIMEOUT_MS);
+        if (!timeoutScheduled) timeoutScheduled = main.postAtTime(timeout, lastReportMs + REPORT_TIMEOUT_MS);
         Cv10ControllerReport report = sample.report;
         lastPadTouched = report.isTouched();
         if (!lastPadTouched) suppressPad = false;
@@ -182,7 +181,7 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
             lastY = y;
             lastEdge = edge;
             lastPressed = pressed;
-            renderer.cursor(true, x, y, edge, pressed);
+            renderer.cursor(captureGeneration, true, x, y, edge, pressed);
         }
     }
 
@@ -255,14 +254,24 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
         trigger.reset();
         padActive = false;
         visible = cursorSent = false;
-        renderer.cursor(false, x, y, false, false);
+        renderer.cursor(captureGeneration, false, x, y, false, false);
+    }
+
+    private void checkInputTimeout() {
+        timeoutScheduled = false;
+        long deadline = lastReportMs + REPORT_TIMEOUT_MS;
+        if (SystemClock.uptimeMillis() >= deadline) pauseInput();
+        else timeoutScheduled = main.postAtTime(timeout, deadline);
     }
 
     private void pauseInput() {
         stopPointerGesture();
         main.removeCallbacks(homeHold);
         main.removeCallbacks(homeTap);
-        main.removeCallbacks(timeout);
+        if (timeoutScheduled) {
+            main.removeCallbacks(timeout);
+            timeoutScheduled = false;
+        }
         initialized = false;
         controllerPose = null;
     }

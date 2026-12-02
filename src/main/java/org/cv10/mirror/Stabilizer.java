@@ -17,6 +17,8 @@ final class Stabilizer {
     private static final double MOVING_SPEED = Math.toRadians(12);
     private static final double RETURN_TIME_SECONDS = 0.60;
     private static final double EASE_IN_SECONDS = 0.20;
+    // About 0.006°: under one tenth of a CV10 panel pixel near the optical center.
+    private static final double IDENTITY_ANGLE = 0.0001;
 
     private Orientation anchor;
     private Orientation eyeToAnchor = Orientation.IDENTITY;
@@ -77,7 +79,10 @@ final class Stabilizer {
             clearReturn();
             previousPose = null;
             moving = false;
-            eyeToAnchor = eyeToAnchor.interpolate(Orientation.IDENTITY, -Math.expm1(-elapsed / 0.20));
+            if (eyeToAnchor != Orientation.IDENTITY) {
+                eyeToAnchor = eyeToAnchor.angle() <= IDENTITY_ANGLE ? Orientation.IDENTITY
+                        : eyeToAnchor.interpolate(Orientation.IDENTITY, -Math.expm1(-elapsed / 0.20));
+            }
             return eyeToAnchor;
         }
 

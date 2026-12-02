@@ -2,18 +2,20 @@
 package org.cv10.mirror;
 
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 
 /** Checks panel conventions and the inverse projection without an Android device. */
 public final class OpticsCheck {
     public static void main(String[] args) {
         FloatBuffer left = Optics.mesh(0), right = Optics.mesh(1);
-        check(left.remaining() == Optics.VERTICES * 8, "left strip length");
-        check(right.remaining() == Optics.VERTICES * 8, "right strip length");
-        check(left.get(8) == -1 && left.get(9) == -1, "left physical orientation");
-        check(right.get(8) == 1 && right.get(9) == 1, "right physical orientation");
+        check(left.remaining() == Optics.VERTICES * 8, "left vertex count");
+        check(right.remaining() == Optics.VERTICES * 8, "right vertex count");
+        check(left.get(0) == -1 && left.get(1) == -1, "left physical orientation");
+        check(right.get(0) == 1 && right.get(1) == 1, "right physical orientation");
         check(Optics.STEPS == 32, "stock mesh spacing");
-        checkStockTriangles(left);
-        checkStockTriangles(right);
+        ShortBuffer indices = Optics.stripIndices();
+        checkStockTriangles(left, indices);
+        checkStockTriangles(right, indices);
         FloatBuffer uv = FloatBuffer.allocate(2);
         Optics.uv(uv, 0, 1, 0.5, 0.5);
         check(uv.get(0) > 0.5 && uv.get(1) == 0.5f, "left optical center bias");
@@ -48,10 +50,11 @@ public final class OpticsCheck {
         System.out.println("CV10 optics, surround, follow, floating, controller aim, touchpad and trigger checks passed");
     }
 
-    private static void checkStockTriangles(FloatBuffer strip) {
+    private static void checkStockTriangles(FloatBuffer strip, ShortBuffer indices) {
         int triangles = 0;
-        for (int i = 2; i < Optics.VERTICES; i++) {
-            int a = (i - 2) * 8, b = (i - 1) * 8, c = i * 8;
+        check(indices.remaining() == Optics.STRIP_INDICES, "indexed strip length");
+        for (int i = 2; i < indices.limit(); i++) {
+            int a = indices.get(i - 2) * 8, b = indices.get(i - 1) * 8, c = indices.get(i) * 8;
             float abX = strip.get(b) - strip.get(a), abY = strip.get(b + 1) - strip.get(a + 1);
             float acX = strip.get(c) - strip.get(a), acY = strip.get(c + 1) - strip.get(a + 1);
             float area = abX * acY - abY * acX;
@@ -616,6 +619,11 @@ public final class OpticsCheck {
         check(faded.angle() > 0 && faded.angle() < correction.angle(), "stale pose fades smoothly");
         Orientation recovered = sample(filter, turned, lost + 10_000_000L);
         check(close(recovered.angle(), faded.angle()), "new pose resumes without a jump");
+        for (long now = lost + 20_000_000L; now <= lost + 4_000_000_000L; now += 10_000_000L) {
+            filter.sample(null, now);
+        }
+        check(filter.sample(null, lost + 4_010_000_000L) == Orientation.IDENTITY,
+                "tracking loss settles at identity, allowing the renderer to idle");
     }
 
     private static void rollDuringContinuousMotion() {

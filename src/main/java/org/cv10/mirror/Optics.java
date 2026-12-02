@@ -4,6 +4,7 @@ package org.cv10.mirror;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 
 /** Halliday panel-to-eye map, based on Monado CV10's cv10_compute_distortion. */
 final class Optics {
@@ -18,7 +19,9 @@ final class Optics {
     private static final double PIXEL_METERS = EYE_WIDTH_METERS / HEIGHT;
     // The stock runtime uses 33 × 33 vertices for each eye.
     static final int STEPS = 32;
-    static final int VERTICES = STEPS * 2 * (STEPS + 1) + 2 * (STEPS - 1);
+    private static final int GRID_SIDE = STEPS + 1;
+    static final int VERTICES = GRID_SIDE * GRID_SIDE;
+    static final int STRIP_INDICES = STEPS * 2 * GRID_SIDE + 2 * (STEPS - 1);
     private static final double[] RADII = {0.01807, 0.01800, 0.01787};
     private static final double[] COEFFICIENTS = {0.9989, 0.3699, -0.4853, 2.306, -3.277, 1.604};
 
@@ -36,22 +39,33 @@ final class Optics {
     static void fillMesh(FloatBuffer result, int eye, ControlPointCalibration field) {
         double[] adjusted = field.isEmpty() ? null : new double[2];
         result.clear();
-        for (int row = 0; row < STEPS; row++) {
-            double upperV = row / (double) STEPS;
-            double lowerV = (row + 1) / (double) STEPS;
-            if (row > 0) {
-                // Degenerate triangles join adjacent rows in one strip.
-                vertex(result, eye, 1, (row - 1) / (double) STEPS, field, adjusted);
-                vertex(result, eye, 0, lowerV, field, adjusted);
-            }
-            for (int column = 0; column <= STEPS; column++) {
-                double u = column / (double) STEPS;
-                // Match the diagonal of the OEM index buffer in both rotated panels.
-                vertex(result, eye, u, lowerV, field, adjusted);
-                vertex(result, eye, u, upperV, field, adjusted);
+        for (int row = 0; row < GRID_SIDE; row++) {
+            for (int column = 0; column < GRID_SIDE; column++) {
+                vertex(result, eye, column / (double) STEPS, row / (double) STEPS, field, adjusted);
             }
         }
         result.flip();
+    }
+
+    static ShortBuffer stripIndices() {
+        ShortBuffer result = ByteBuffer.allocateDirect(STRIP_INDICES * Short.BYTES)
+                .order(ByteOrder.nativeOrder()).asShortBuffer();
+        for (int row = 0; row < STEPS; row++) {
+            int upper = row * GRID_SIDE;
+            int lower = upper + GRID_SIDE;
+            if (row > 0) {
+                // Degenerate triangles join adjacent rows in one strip.
+                result.put((short) (upper - 1));
+                result.put((short) lower);
+            }
+            for (int column = 0; column < GRID_SIDE; column++) {
+                // Match the diagonal of the OEM index buffer in both rotated panels.
+                result.put((short) (lower + column));
+                result.put((short) (upper + column));
+            }
+        }
+        result.flip();
+        return result;
     }
 
     private static void vertex(FloatBuffer target, int eye, double u, double v,

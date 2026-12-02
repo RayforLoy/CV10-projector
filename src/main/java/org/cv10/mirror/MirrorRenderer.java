@@ -18,6 +18,8 @@ import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 final class MirrorRenderer {
@@ -51,7 +53,9 @@ final class MirrorRenderer {
         uniform mat4 textureTransform;
         uniform vec2 size, cursor;
         uniform vec3 ambientMargin; // horizontal, above, below
-        uniform vec4 surround; // half angle, inverse radius, height, horizontal view limit
+        uniform vec3 surround; // half angle, inverse radius, height
+        uniform vec3 curvedRim; // rim depth, rim x, rim width
+        uniform vec2 curveLimit;
         uniform float tangentSpan;
         uniform float screenYOffset;
         uniform vec3 eyeOrigin; // horizontal and vertical in tangent units, forward in screen depths
@@ -109,20 +113,14 @@ final class MirrorRenderer {
             vec2 apex = eyeOrigin.xy + slope * (1.0 - eyeOrigin.z);
             vec2 uv;
             if (surround.x > 0.0) {
-                float edgeDepth = surround.z / size.y;
-                vec2 rimPlane = eyeOrigin.xy + slope * (edgeDepth - eyeOrigin.z);
-                float rimX = surround.w * edgeDepth;
-                if (ambientMargin.x > 0.0 && abs(rimPlane.x) > rimX) {
+                vec2 rimPlane = eyeOrigin.xy + slope * (curvedRim.x - eyeOrigin.z);
+                if (ambientMargin.x > 0.0 && abs(rimPlane.x) > curvedRim.y) {
                     // The side bands continue from the left or right rim at its depth.
-                    float excess = (abs(rimPlane.x) - rimX) / (edgeDepth * size.x);
+                    float excess = (abs(rimPlane.x) - curvedRim.y) / curvedRim.z;
                     uv = vec2(0.5 + sign(rimPlane.x) * (0.5 + excess),
                               0.5 + (rimPlane.y - screenYOffset) / surround.z);
                 } else {
-                    float verticalMargin = max(ambientMargin.y, ambientMargin.z);
-                    vec2 limit = vec2(surround.w, size.y * (0.5 + verticalMargin));
-                    limit.y += (abs(screenYOffset) + 0.03) / edgeDepth;
-                    limit += (abs(eyeOrigin.xy) + limit * abs(eyeOrigin.z)) / (edgeDepth - abs(eyeOrigin.z));
-                    if (any(greaterThan(abs(slope), limit))) return vec3(0.0);
+                    if (any(greaterThan(abs(slope), curveLimit))) return vec3(0.0);
 
                     // Solve for depth relative to the apex. This root stays stable as the arc flattens.
                     float x = apex.x * tangentSpan;
@@ -209,23 +207,32 @@ final class MirrorRenderer {
     private final float[] transform = new float[16];
     private final float[] eyeToAnchorMatrix = new float[9];
     private final Runnable tick = this::drawSafely;
-    private final Runnable ambientTick = this::requestDraw;
+    private final Runnable ambientTick = this::drawAmbient;
+    private final AtomicBoolean cursorWakePending = new AtomicBoolean();
+    private final AtomicBoolean poseWakeArmed = new AtomicBoolean();
+    private final Runnable cursorWake = () -> {
+        cursorWakePending.set(false);
+        requestDraw();
+    };
+    private final Runnable poseWake = this::requestDraw;
     private EGLDisplay egl = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
     private EGLSurface pbuffer = EGL14.EGL_NO_SURFACE;
     private EGLSurface window = EGL14.EGL_NO_SURFACE;
+    private EGLSurface boundSurface = EGL14.EGL_NO_SURFACE;
     private EGLConfig config;
     private SurfaceTexture texture;
     private Surface capture;
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
     private int fit, surround, eyeOrigin, eyeToAnchor, screenYOffset, ambientMarginUniform;
+    private int curvedRim, curveLimit;
     private int cursor, cursorVisible, cursorEffects, testEye, textureTransform, calibrationUniform;
     private int controlPoint, controlSteps;
-    private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed;
+    private boolean dirty, latched, drawScheduled, ambientScheduled, failed;
+    private volatile boolean closing;
     private AmbientOptions ambientOptions = AmbientOptions.DEFAULT;
     private MirrorApp.HeadMode headMode = MirrorApp.HeadMode.FIXED;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
-    private float cursorX, cursorY;
     private boolean meshDirty = true;
     private ControlPointCalibration.Preview opticalCorrection =
             new ControlPointCalibration.Preview(ControlPointCalibration.FACTORY, -1);
@@ -240,7 +247,9 @@ final class MirrorRenderer {
     private long draws, latchedFrames, renderNanos, swapNanos, overBudget;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
-    private record CaptureAim(int generation, ControllerAim.Frame frame) {}
+    private record Cursor(int generation, boolean visible, float x, float y, boolean edge, boolean pressed) {}
+    private volatile Cursor latestCursor;
+    private record CaptureAim(int generation, ControllerAim.Frame frame, boolean liveHead) {}
 
     private int captureGeneration;
     private volatile CaptureAim aimFrame;
@@ -262,7 +271,6 @@ final class MirrorRenderer {
                 sourceWidth = width;
                 sourceHeight = height;
                 captureGeneration = generation;
-                pointer = false;
                 screen = null;
                 aimFrame = null;
                 createCapture();
@@ -343,23 +351,26 @@ final class MirrorRenderer {
         });
     }
 
-    void cursor(boolean visible, float x, float y, boolean edge, boolean pressed) {
-        work.post(() -> {
-            pointer = visible;
-            pointerAtEdge = edge;
-            pointerPressed = pressed;
-            cursorX = x;
-            cursorY = y;
-            requestDraw();
-        });
+    void cursor(int generation, boolean visible, float x, float y, boolean edge, boolean pressed) {
+        latestCursor = new Cursor(generation, visible, x, y, edge, pressed);
+        if (!closing && cursorWakePending.compareAndSet(false, true)) work.post(cursorWake);
     }
 
     ControllerAim.Frame aimFrame(int generation) {
         CaptureAim published = aimFrame;
-        return published != null && published.generation() == generation ? published.frame() : null;
+        if (published == null || published.generation() != generation) return null;
+        ControllerAim.Frame frame = published.frame();
+        if (!published.liveHead()) return frame;
+        // In fixed mode the screen geometry can stay unchanged while the controller's head reference moves.
+        Orientation head = Stabilizer.tracked(pose, System.nanoTime());
+        return head == frame.head() ? frame : new ControllerAim.Frame(
+                frame.screen(), frame.yOffset(), head, frame.eyeToScreen(), frame.margin());
     }
 
-    void pose(Orientation orientation, long received) { pose = new Stabilizer.Pose(orientation, received); }
+    void pose(Orientation orientation, long received) {
+        pose = new Stabilizer.Pose(orientation, received);
+        if (!closing && poseWakeArmed.get() && poseWakeArmed.compareAndSet(true, false)) work.post(poseWake);
+    }
     void recenter() { work.post(() -> { stabilizer.recenter(); requestDraw(); }); }
 
     private void initialize() {
@@ -377,12 +388,15 @@ final class MirrorRenderer {
                 new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
         pbuffer = EGL14.eglCreatePbufferSurface(egl, config,
                 new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+        require(context != EGL14.EGL_NO_CONTEXT && pbuffer != EGL14.EGL_NO_SURFACE, "EGL 上下文创建失败");
         current(pbuffer);
 
         program = linkProgram(VERTEX, FRAGMENT, "panel", "r", "g", "b");
         GLES20.glUseProgram(program);
         fit = uniform("size");
         surround = uniform("surround");
+        curvedRim = uniform("curvedRim");
+        curveLimit = uniform("curveLimit");
         screenYOffset = uniform("screenYOffset");
         eyeOrigin = uniform("eyeOrigin");
         eyeToAnchor = uniform("eyeToAnchor");
@@ -399,11 +413,18 @@ final class MirrorRenderer {
         GLES20.glUniform1i(uniform("ambientPalette"), AmbientPalette.TEXTURE_UNIT);
 
         GLES20.glGenBuffers(2, mesh, 0);
+        int[] indices = new int[1];
+        GLES20.glGenBuffers(1, indices, 0);
+        ShortBuffer strip = Optics.stripIndices();
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, indices[0]);
+        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, strip.remaining() * Short.BYTES,
+                strip, GLES20.GL_STATIC_DRAW);
     }
 
     private void uploadMesh() {
         ControlPointCalibration left = opticalCorrection.field();
         ControlPointCalibration right = left.mirrored();
+        for (int attribute = 0; attribute < 4; attribute++) GLES20.glEnableVertexAttribArray(attribute);
         for (int eye = 0; eye < mesh.length; eye++) {
             Optics.fillMesh(meshScratch, eye, eye == 0 ? left : right);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
@@ -473,7 +494,9 @@ final class MirrorRenderer {
 
     private void resetCadence(float hz) {
         work.removeCallbacks(tick);
-        work.removeCallbacks(ambientTick);
+        drawScheduled = false;
+        cancelAmbientTick();
+        poseWakeArmed.set(false);
         framePeriodNanos = Math.round(1_000_000_000.0 / (hz > 1 ? hz : 90));
         nextDrawNanos = 0;
         sampleStartNanos = System.nanoTime();
@@ -482,13 +505,15 @@ final class MirrorRenderer {
     }
 
     private void requestDraw() {
-        if (!failed && !work.hasCallbacks(tick)) {
+        if (!failed && !closing && !drawScheduled) {
             long delayMs = Math.max(0, (nextDrawNanos - System.nanoTime()) / NANOS_PER_MS);
-            work.postAtTime(tick, SystemClock.uptimeMillis() + delayMs);
+            drawScheduled = work.postAtTime(tick, SystemClock.uptimeMillis() + delayMs);
         }
     }
 
     private void drawSafely() {
+        drawScheduled = false;
+        if (closing || failed) return;
         try {
             draw();
         } catch (RuntimeException error) {
@@ -497,6 +522,8 @@ final class MirrorRenderer {
     }
 
     private void draw() {
+        poseWakeArmed.set(false);
+        cancelAmbientTick();
         if (window == EGL14.EGL_NO_SURFACE && !dirty) return;
         long startNanos = System.nanoTime();
         current(window == EGL14.EGL_NO_SURFACE ? pbuffer : window);
@@ -543,19 +570,32 @@ final class MirrorRenderer {
         GLES20.glUniform3f(ambientMarginUniform, (float) margin.x(), (float) margin.top(), (float) margin.bottom());
         GLES20.glUniform1f(screenYOffset, yOffset);
         GLES20.glUniform2f(fit, screen.width(), screen.height());
-        GLES20.glUniform4f(surround, screen.halfAngle(), screen.inverseRadius(), screen.curvedHeight(), screen.edgeX());
+        GLES20.glUniform3f(surround, screen.halfAngle(), screen.inverseRadius(), screen.curvedHeight());
+        boolean curved = screen.halfAngle() > 0;
+        float rimDepth = 0, limitY = 0;
+        if (curved) {
+            rimDepth = screen.curvedHeight() / screen.height();
+            limitY = screen.height() * (0.5f + (float) Math.max(margin.top(), margin.bottom()))
+                    + (Math.abs(yOffset) + 0.03f) / rimDepth;
+            GLES20.glUniform3f(curvedRim, rimDepth, screen.edgeX() * rimDepth, screen.width() * rimDepth);
+        }
         boolean worldFollow = headMode != MirrorApp.HeadMode.FIXED && !test;
         long now = System.nanoTime();
         Stabilizer.Pose latest = pose;
         Orientation warp = worldFollow ? stabilizer.sample(latest, now, headMode == MirrorApp.HeadMode.FOLLOW)
                 : Orientation.IDENTITY;
+        Orientation tracked = Stabilizer.tracked(latest, now);
         aimFrame = test ? null : new CaptureAim(captureGeneration,
-                new ControllerAim.Frame(screen, yOffset, Stabilizer.tracked(latest, now), warp, margin));
+                new ControllerAim.Frame(screen, yOffset, tracked, warp, margin), !worldFollow);
         warp.writeMatrix(eyeToAnchorMatrix);
         GLES20.glUniformMatrix3fv(eyeToAnchor, 1, false, eyeToAnchorMatrix, 0);
-        GLES20.glUniform2f(cursor, cursorX, cursorY);
-        GLES20.glUniform1f(cursorVisible, pointer && !test ? 1 : 0);
-        GLES20.glUniform2f(cursorEffects, pointerAtEdge ? 1 : 0, pointerPressed ? 1 : 0);
+        Cursor pointer = latestCursor;
+        boolean showPointer = !test && pointer != null && pointer.generation() == captureGeneration && pointer.visible();
+        GLES20.glUniform1f(cursorVisible, showPointer ? 1 : 0);
+        if (showPointer) {
+            GLES20.glUniform2f(cursor, pointer.x(), pointer.y());
+            GLES20.glUniform2f(cursorEffects, pointer.edge() ? 1 : 0, pointer.pressed() ? 1 : 0);
+        }
         GLES20.glUniform1i(calibrationUniform, calibration.shaderValue);
         ControlPointCalibration field = opticalCorrection.field();
         int steps = field.side - 1;
@@ -569,22 +609,52 @@ final class MirrorRenderer {
             }
             // The first matrix column rotates the horizontal eye separation into the anchor's frame.
             float baseline = test ? 0 : (eye == 0 ? -halfEyeSeparation : halfEyeSeparation);
-            GLES20.glUniform3f(eyeOrigin, baseline * eyeToAnchorMatrix[0] / TANGENT_SPAN,
-                    -baseline * eyeToAnchorMatrix[1] / TANGENT_SPAN, -baseline * eyeToAnchorMatrix[2]);
+            float originX = baseline * eyeToAnchorMatrix[0] / TANGENT_SPAN;
+            float originY = -baseline * eyeToAnchorMatrix[1] / TANGENT_SPAN;
+            float originZ = -baseline * eyeToAnchorMatrix[2];
+            GLES20.glUniform3f(eyeOrigin, originX, originY, originZ);
+            if (curved) {
+                // The curved frustum is constant across fragments for each eye.
+                float depthOffset = Math.abs(originZ);
+                float clearDepth = rimDepth - depthOffset;
+                float limitX = screen.edgeX();
+                GLES20.glUniform2f(curveLimit, limitX + (Math.abs(originX) + limitX * depthOffset) / clearDepth,
+                        limitY + (Math.abs(originY) + limitY * depthOffset) / clearDepth);
+            }
             GLES20.glUniform1f(testEye, eye);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
             for (int attribute = 0; attribute < 4; attribute++) {
-                GLES20.glEnableVertexAttribArray(attribute);
                 GLES20.glVertexAttribPointer(attribute, 2, GLES20.GL_FLOAT, false, STRIDE, attribute * 2 * Float.BYTES);
             }
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, Optics.VERTICES);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLE_STRIP, Optics.STRIP_INDICES, GLES20.GL_UNSIGNED_SHORT, 0);
         }
         long swapStartNanos = System.nanoTime();
         require(EGL14.eglSwapBuffers(egl, window), "外屏提交失败");
         recordSubmit(startNanos, swapStartNanos, System.nanoTime());
+        if (worldFollow) {
+            if (tracked != null || (headMode == MirrorApp.HeadMode.FOLLOW && warp != Orientation.IDENTITY)) {
+                requestDraw();
+                return;
+            }
+            poseWakeArmed.set(true);
+            // A pose may have arrived during the swap, before the wake was armed.
+            if (pose != latest) {
+                requestDraw();
+                return;
+            }
+        }
+        if (animateAmbient) ambientScheduled = work.postAtTime(ambientTick, ambientPalette.nextUpdateMs());
+    }
+
+    private void cancelAmbientTick() {
+        if (!ambientScheduled) return;
         work.removeCallbacks(ambientTick);
-        if (worldFollow || (pointer && !test)) requestDraw();
-        else if (animateAmbient) work.postAtTime(ambientTick, ambientPalette.nextUpdateMs());
+        ambientScheduled = false;
+    }
+
+    private void drawAmbient() {
+        ambientScheduled = false;
+        requestDraw();
     }
 
     private void recordSubmit(long startNanos, long swapStartNanos, long submittedNanos) {
@@ -603,7 +673,9 @@ final class MirrorRenderer {
     }
 
     private void current(EGLSurface surface) {
+        if (boundSurface == surface) return;
         require(EGL14.eglMakeCurrent(egl, surface, surface, context), "EGL 绑定失败");
+        boundSurface = surface;
     }
 
     private static void require(boolean ok, String message) {
@@ -618,6 +690,8 @@ final class MirrorRenderer {
     }
 
     void close() {
+        closing = true;
+        poseWakeArmed.set(false);
         work.removeCallbacksAndMessages(null);
         work.post(() -> {
             releaseCapture();
