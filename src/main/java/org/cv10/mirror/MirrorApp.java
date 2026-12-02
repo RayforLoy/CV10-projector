@@ -39,12 +39,8 @@ public final class MirrorApp extends Application {
     static final String AMBIENT_RELATIVE_WIDTH = "ambientRelativeWidth";
     static final String AMBIENT_ANGLE = "ambientAngleDegrees";
     static final String AMBIENT_WIDTH = "ambientWidthPercent";
-    static final String COMPENSATION_PX = "horizontalCompensationPx";
-    static final String NASAL_TOP = "nasalTopKeystonePercent";
-    static final String NASAL_BOTTOM = "nasalBottomKeystonePercent";
-    static final String EYE_POSITION = "eyePositionV1";
-    private static final String EYE_POSITION_LEFT = "eyePositionLeftV1";
-    private static final String EYE_POSITION_RIGHT = "eyePositionRightV1";
+    static final String CALIBRATION_PROFILE = "controlPointCalibration";
+    static final String USE_SAVED_CALIBRATION = "useSavedControlPointCalibration";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
     static final String AUDIO = "audio";
@@ -56,7 +52,6 @@ public final class MirrorApp extends Application {
     static final int DEFAULT_PORTRAIT_SIZE = 47;
     static final int DEFAULT_LANDSCAPE_SIZE = 90;
     static final int DEFAULT_HEIGHT_OFFSET = -6;
-    static final int DEFAULT_COMPENSATION_PX = 2;
     static final boolean DEFAULT_FOLLOW = true;
     static final boolean DEFAULT_SHOW_TOUCHES = true;
     static final String DEFAULT_AUDIO = "usb";
@@ -109,29 +104,32 @@ public final class MirrorApp extends Application {
         return "";
     }
 
-    static int compensationPixels(SharedPreferences options) {
-        return Optics.clampCompensation(options.getInt(COMPENSATION_PX, DEFAULT_COMPENSATION_PX));
-    }
-
-    static int nasalKeystone(SharedPreferences options, String key) {
-        return Optics.clampKeystone(options.getInt(key, 0));
-    }
-
-    static EyePositionCalibration.Setup eyePosition(SharedPreferences options) {
-        EyePositionCalibration field = EyePositionCalibration.decode(options.getString(EYE_POSITION, ""));
-        if (!options.contains(EYE_POSITION)) {
-            // The earlier preview stored the two eyes separately.
-            field = EyePositionCalibration.decode(options.getString(EYE_POSITION_LEFT, ""));
-            if (field.isEmpty()) {
-                field = EyePositionCalibration.decode(options.getString(EYE_POSITION_RIGHT, "")).mirrored();
-            }
+    static ControlPointCalibration savedCalibration(SharedPreferences options) {
+        try {
+            String profile = options.getString(CALIBRATION_PROFILE, null);
+            if (profile != null) return ControlPointCalibration.decode(profile);
+            // The preview app used a 5×5 CSV without a header.
+            String legacy = options.getString("eyePositionV1", null);
+            if (legacy != null) return ControlPointCalibration.decodeLegacy(legacy);
+            String left = options.getString("eyePositionLeftV1", "");
+            String right = options.getString("eyePositionRightV1", "");
+            if (!left.isEmpty()) return ControlPointCalibration.decodeLegacy(left);
+            if (!right.isEmpty()) return ControlPointCalibration.decodeLegacy(right).mirrored();
+        } catch (IllegalArgumentException invalid) {
+            // A corrupt stored configuration falls back to the Huawei preset.
         }
-        return new EyePositionCalibration.Setup(field, -1, -1);
+        return null;
     }
 
-    static SharedPreferences.Editor writeEyePosition(SharedPreferences options, EyePositionCalibration field) {
-        return options.edit().putString(EYE_POSITION, field.encode())
-                .remove(EYE_POSITION_LEFT).remove(EYE_POSITION_RIGHT);
+    static ControlPointCalibration activeCalibration(SharedPreferences options) {
+        ControlPointCalibration saved = options.getBoolean(USE_SAVED_CALIBRATION, true)
+                ? savedCalibration(options) : null;
+        return saved != null ? saved : ControlPointCalibration.FACTORY;
+    }
+
+    static void saveCalibration(SharedPreferences options, ControlPointCalibration field) {
+        options.edit().putString(CALIBRATION_PROFILE, field.encode())
+                .putBoolean(USE_SAVED_CALIBRATION, true).apply();
     }
 
     static int headsetBrightness(SharedPreferences options) {
@@ -145,10 +143,6 @@ public final class MirrorApp extends Application {
         if (options.contains(LEGACY_SURROUND)) {
             int angle = options.getBoolean(LEGACY_SURROUND, true) ? surroundAngle(options) : 0;
             options.edit().putInt(SURROUND_ANGLE, angle).remove(LEGACY_SURROUND).apply();
-        }
-        int pixels = compensationPixels(options);
-        if (pixels != options.getInt(COMPENSATION_PX, DEFAULT_COMPENSATION_PX)) {
-            options.edit().putInt(COMPENSATION_PX, pixels).apply();
         }
         settings = new SessionSettings(this);
         usbPermission = new Cv10UsbPermission(this);

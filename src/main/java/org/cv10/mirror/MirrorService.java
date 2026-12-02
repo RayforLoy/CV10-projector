@@ -58,8 +58,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         switch (key) {
             case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
-                    MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND_ANGLE, MirrorApp.COMPENSATION_PX,
-                    MirrorApp.NASAL_TOP, MirrorApp.NASAL_BOTTOM, MirrorApp.EYE_POSITION,
+                    MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND_ANGLE,
+                    MirrorApp.CALIBRATION_PROFILE, MirrorApp.USE_SAVED_CALIBRATION,
                     MirrorApp.AMBIENT_LIGHT, MirrorApp.AMBIENT_LIFT_DARK, MirrorApp.AMBIENT_SAMPLE, MirrorApp.AMBIENT_GAIN,
                     MirrorApp.AMBIENT_RELATIVE_WIDTH, MirrorApp.AMBIENT_ANGLE, MirrorApp.AMBIENT_WIDTH -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
@@ -82,8 +82,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private int sourceWidth, sourceHeight, promptedUsbId = -1, captureWidth, captureHeight, captureGeneration;
     private boolean ending, receiverRegistered, sessionStarted, capturePending, outputUpdatePending, headsetStartPending;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
-    private CalibrationPattern calibrationBeforeEyePosition;
-    private EyePositionCalibration.Setup eyePositionPreview;
+    private CalibrationPattern calibrationBeforeEditing;
+    private ControlPointCalibration.Preview calibrationPreview;
 
     private final MediaProjection.Callback projectionCallbacks = new MediaProjection.Callback() {
         @Override public void onStop() { stop("屏幕共享已结束"); }
@@ -351,17 +351,17 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         applyPictureOptions();
     }
 
-    void previewEyePosition(EyePositionCalibration.Setup preview) {
-        if (eyePositionPreview == null) calibrationBeforeEyePosition = calibration;
-        eyePositionPreview = preview;
-        calibration = CalibrationPattern.EYE_POSITION;
+    void previewCalibration(ControlPointCalibration.Preview preview) {
+        if (calibrationPreview == null) calibrationBeforeEditing = calibration;
+        calibrationPreview = preview;
+        calibration = CalibrationPattern.CONTROL_POINTS;
         applyPictureOptions();
     }
 
-    void finishEyePosition() {
-        if (eyePositionPreview == null) return;
-        eyePositionPreview = null;
-        calibration = calibrationBeforeEyePosition;
+    void finishCalibration() {
+        if (calibrationPreview == null) return;
+        calibrationPreview = null;
+        calibration = calibrationBeforeEditing;
         applyPictureOptions();
     }
 
@@ -380,8 +380,9 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     private void applyPictureOptions() {
         if (renderer == null || ending) return;
         MirrorApp.HeadMode mode = MirrorApp.headMode(options);
-        boolean editingEyePosition = eyePositionPreview != null;
-        renderer.options(mode, calibration, editingEyePosition ? 0 : MirrorApp.compensationPixels(options),
+        ControlPointCalibration.Preview correction = calibrationPreview != null ? calibrationPreview
+                : new ControlPointCalibration.Preview(MirrorApp.activeCalibration(options), -1);
+        renderer.options(mode, calibration,
                 MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
                 MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),
                 MirrorApp.heightOffset(options, MirrorApp.PORTRAIT_HEIGHT_OFFSET),
@@ -389,10 +390,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                 MirrorApp.surroundAngle(options), options.getInt(MirrorApp.VIEW_DISTANCE, 0),
                 MirrorApp.ambientOptions(options),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
-                options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
-                editingEyePosition ? 0 : MirrorApp.nasalKeystone(options, MirrorApp.NASAL_TOP),
-                editingEyePosition ? 0 : MirrorApp.nasalKeystone(options, MirrorApp.NASAL_BOTTOM),
-                editingEyePosition ? eyePositionPreview : MirrorApp.eyePosition(options));
+                options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS), correction);
         if (headset != null) headset.setTracking(tracksHead());
         if (mouse != null) mouse.setCalibration(calibration != CalibrationPattern.NONE);
     }

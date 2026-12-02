@@ -5,8 +5,7 @@ enum CalibrationPattern {
     NONE(0),
     EYE_GRID(1),
     SIEMENS_STAR(2),
-    CHECKERBOARD(3),
-    EYE_POSITION(4);
+    CONTROL_POINTS(3);
 
     final int shaderValue;
 

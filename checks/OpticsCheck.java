@@ -20,9 +20,8 @@ public final class OpticsCheck {
         uv.clear();
         Optics.uv(uv, 1, 1, 0.5, 0.5);
         check(uv.get(0) == 0.5f && uv.get(1) < 0.5, "right optical center bias");
-        checkCompensation();
-        checkKeystone();
-        checkEyePosition();
+        checkControlPoints();
+        checkControlPointUndo();
         checkSurround();
         checkViewOptions();
         controllerButtonFlags();
@@ -67,129 +66,92 @@ public final class OpticsCheck {
         check(triangles == 2 * Optics.STEPS * Optics.STEPS, "degenerate joins add no visible triangles");
     }
 
-    private static void checkCompensation() {
-        check(Optics.clampCompensation(-200) == -100 && Optics.clampCompensation(200) == 100,
-                "pixel compensation stays within the slider limits");
-        check(Optics.compensationOffset(-100, 0) > 0 && Optics.compensationOffset(-100, 1) < 0,
-                "negative compensation moves both centres inward");
-        check(Optics.compensationOffset(100, 0) < 0 && Optics.compensationOffset(100, 1) > 0,
-                "positive compensation moves both centres outward");
-        FloatBuffer mapped = FloatBuffer.allocate(2);
-        double pixel = 1.0 / Optics.HEIGHT;
-        for (int eye = 0; eye < 2; eye++) {
-            check(Optics.compensationOffset(-200, eye) == Optics.compensationOffset(-100, eye)
-                    && Optics.compensationOffset(200, eye) == Optics.compensationOffset(100, eye),
-                    "legacy values are clamped at the optical mapping boundary");
-            double centerU = eye == 0 ? 0.5 - pixel : 0.5;
-            double centerV = eye == 1 ? 0.5 + pixel : 0.5;
-            for (int value : new int[]{-100, -1, 0, 1, 100}) {
-                mapped.clear();
-                double signedPixels = eye == 0 ? -value : value;
-                Optics.uv(mapped, eye, 1, centerU + signedPixels * pixel, centerV);
-                check(close(mapped.get(0) - 0.5, Optics.compensationOffset(value, eye)),
-                        "mapped star centre reaches the requested panel pixel");
-                check(close(mapped.get(1), 0.5), "compensation preserves the vertical centre");
+    private static void checkControlPoints() {
+        for (int side : new int[]{3, 5}) {
+            ControlPointCalibration stockField = ControlPointCalibration.FACTORY.resize(side);
+            int nose = stockField.center() + side / 2;
+            ControlPointCalibration adjusted = stockField.withPoint(nose, -50, 35)
+                    .withPoint(stockField.center(), 12, -16);
+            check(ControlPointCalibration.decode(adjusted.encode()).equals(adjusted),
+                    "control-point profiles preserve the grid size and both axes");
+            check(adjusted.offset(adjusted.center(), 0) == 12, "the central control point can move");
+            ControlPointCalibration resized = adjusted.resize(side == 3 ? 5 : 3);
+            check(resized.offset(resized.center(), 0) == 12 && resized.offset(resized.center(), 1) == -16,
+                    "switching grid sizes retains shared control-point values");
+            check(ControlPointCalibration.decode(resized.encode()).equals(resized),
+                    "resampling preserves the valid offset bounds");
+            try {
+                ControlPointCalibration.decode(adjusted.encode().strip() + ",0");
+                throw new AssertionError("corrupt control-point file was accepted");
+            } catch (IllegalArgumentException expected) {
+                // Wrong number of offsets.
             }
-        }
-    }
 
-    private static void checkKeystone() {
-        check(Optics.clampKeystone(-24) == -15 && Optics.clampKeystone(24) == 15,
-                "nasal calibration stays within the slider limits");
-        for (int eye = 0; eye < 2; eye++) {
-            double nose = eye == 0 ? 1 : 0;
-            double temple = 1 - nose;
-            check(close(Optics.keystoneV(eye, nose, -0.06, 0.12, -0.08), 0),
-                    "positive upper adjustment expands the nose corner upward");
-            check(close(Optics.keystoneV(eye, nose, 0.96, 0.12, -0.08), 1),
-                    "negative lower adjustment pulls the nose corner upward");
-            check(close(Optics.keystoneV(eye, temple, 0.17, 0.12, -0.08), 0.17),
-                    "the temporal edge stays fixed");
-            for (int u = 0; u <= 8; u++) {
-                double x = u / 8.0;
-                check(close(Optics.keystoneV(eye, x, 0.5, 0.12, -0.08), 0.5),
-                        "the middle line and optical center stay fixed");
-                for (double top : new double[]{-0.15, 0, 0.15}) {
-                    for (double bottom : new double[]{-0.15, 0, 0.15}) {
-                        double previous = -Double.MAX_VALUE;
-                        for (int v = -16; v <= 32; v++) {
-                            double y = v / 16.0;
-                            double sample = Optics.keystoneV(eye, x, y, top, bottom);
-                            check(Double.isFinite(sample) && sample > previous,
-                                    "the correction is monotonic through the visible and offscreen regions");
-                            check(close(sample, Optics.keystoneV(1 - eye, 1 - x, y, top, bottom)),
-                                    "both eyes mirror the same nasal adjustment");
-                            previous = sample;
-                        }
+            double[] value = new double[2];
+            adjusted.displacement(1, 0.5, value);
+            check(close(value[0], -0.05) && close(value[1], 0.035), "the nasal point moves left and down");
+            ControlPointCalibration mirrored = adjusted.mirrored();
+            int otherNose = adjusted.mirrorPoint(nose);
+            check(otherNose == side * (side / 2) && mirrored.offset(otherNose, 0) == 50
+                            && mirrored.offset(otherNose, 1) == 35 && mirrored.mirrored().equals(adjusted),
+                    "the other eye mirrors the column and horizontal offset, and shares the vertical offset");
+            mirrored.inverse(0.05, 0.535, value);
+            check(close(value[0], 0) && close(value[1], 0.5), "mirrored nasal point samples its original position");
+            for (int row = -2; row <= 22; row++) {
+                for (int column = -2; column <= 22; column++) {
+                    double u = column / 20.0, v = row / 20.0;
+                    adjusted.displacement(u, v, value);
+                    adjusted.inverse(u + value[0], v + value[1], value);
+                    check(close(value[0], u) && close(value[1], v), "2D warp is invertible across both axes");
+                }
+            }
+
+            for (int eye = 0; eye < 2; eye++) {
+                FloatBuffer stock = Optics.mesh(eye), combined = Optics.mesh(eye);
+                Optics.fillMesh(combined, eye, eye == 0 ? adjusted : mirrored);
+                boolean changedU = false, changedV = false;
+                for (int i = 0; i < stock.limit(); i += 8) {
+                    check(stock.get(i) == combined.get(i) && stock.get(i + 1) == combined.get(i + 1),
+                            "control points keep the stock panel geometry");
+                    for (int channel = 2; channel < 8; channel += 2) {
+                        changedU |= stock.get(i + channel) != combined.get(i + channel);
+                        changedV |= stock.get(i + channel + 1) != combined.get(i + channel + 1);
                     }
                 }
+                check(changedU && changedV, "the combined RGB mesh adjusts both axes");
+                Optics.fillMesh(combined, eye, stockField);
+                check(stock.equals(combined), "the Huawei preset restores the stock UVs exactly");
             }
-            FloatBuffer original = Optics.mesh(eye);
-            FloatBuffer adjusted = Optics.mesh(eye, 12, -8);
-            boolean changed = false;
-            for (int i = 0; i < original.limit(); i++) {
-                if (i % 8 < 2 || i % 2 == 0) {
-                    check(original.get(i) == adjusted.get(i), "panel positions and RGB horizontal UVs stay fixed");
-                } else if (original.get(i) != adjusted.get(i)) {
-                    changed = true;
-                }
-            }
-            check(changed, "the per-eye mesh contains the combined vertical UV adjustment");
-            Optics.fillMesh(adjusted, eye, 0, 0);
-            check(original.equals(adjusted), "resetting the reused buffer restores the original mesh exactly");
         }
+
+        ControlPointCalibration legacy = ControlPointCalibration.FACTORY.withPoint(14, 30, 25);
+        check(ControlPointCalibration.decodeLegacy(legacy.encode().split("\n")[2]).equals(legacy),
+                "5×5 control points migrate from the previous preview");
+        check(ControlPointCalibration.FACTORY.withPoint(14, 80, 0).offset(14, 0) == 65,
+                "large isolated movements are limited by their neighbors");
     }
 
-    private static void checkEyePosition() {
-        int nose = 2 * EyePositionCalibration.SIDE + 4;
-        EyePositionCalibration adjusted = EyePositionCalibration.EMPTY
-                .withOffset(nose, 0, -50).withOffset(nose, 1, 35);
-        check(adjusted.withOffset(EyePositionCalibration.CENTER, 0, 80) == adjusted,
-                "the central alignment point cannot move");
-        check(EyePositionCalibration.decode(adjusted.encode()).equals(adjusted),
-                "horizontal and vertical offsets survive storage");
-        check(EyePositionCalibration.decode(adjusted.encode() + ",0").isEmpty(),
-                "malformed saved offsets restore the stock mesh");
-        check(EyePositionCalibration.EMPTY.withOffset(nose, 0, 80).offset(nose, 0) == 65,
-                "isolated adjustments are limited by adjacent points");
-
-        double[] value = new double[2];
-        adjusted.displacement(1, 0.5, value);
-        check(close(value[0], -0.05) && close(value[1], 0.035),
-                "the nasal point moves left and down");
-        adjusted.inverse(0.95, 0.535, value);
-        check(close(value[0], 1) && close(value[1], 0.5),
-                "the corrected nasal point samples its original position");
-        EyePositionCalibration mirrored = adjusted.mirrored();
-        int otherNose = EyePositionCalibration.mirrorPoint(nose);
-        check(otherNose == 2 * EyePositionCalibration.SIDE && mirrored.offset(otherNose, 0) == 50
-                        && mirrored.offset(otherNose, 1) == 35 && mirrored.mirrored().equals(adjusted),
-                "the other eye reflects the column and horizontal offset while sharing vertical offset");
-        mirrored.inverse(0.05, 0.535, value);
-        check(close(value[0], 0) && close(value[1], 0.5), "mirrored nasal point samples its original position");
-        for (int row = -2; row <= 22; row++) {
-            for (int column = -2; column <= 22; column++) {
-                double u = column / 20.0, v = row / 20.0;
-                adjusted.displacement(u, v, value);
-                adjusted.inverse(u + value[0], v + value[1], value);
-                check(close(value[0], u) && close(value[1], v), "2D warp is invertible across both axes");
-            }
+    private static void checkControlPointUndo() {
+        ControlPointDraft draft = new ControlPointDraft(ControlPointCalibration.FACTORY);
+        for (int value = 1; value <= 24; value++) {
+            ControlPointCalibration before = draft.field();
+            draft.preview(before.withPoint(12, value, value));
+            draft.commit(before);
         }
-
-        FloatBuffer stock = Optics.mesh(0), combined = Optics.mesh(0);
-        Optics.fillMesh(combined, 0, 0, 0, adjusted);
-        boolean changedU = false, changedV = false;
-        for (int i = 0; i < stock.limit(); i += 8) {
-            check(stock.get(i) == combined.get(i) && stock.get(i + 1) == combined.get(i + 1),
-                    "eye position keeps the stock panel geometry");
-            for (int channel = 2; channel < 8; channel += 2) {
-                changedU |= stock.get(i + channel) != combined.get(i + channel);
-                changedV |= stock.get(i + channel + 1) != combined.get(i + channel + 1);
-            }
+        for (int step = 0; step < 20; step++) {
+            check(draft.canUndo(), "the last 20 operations can be undone");
+            draft.undo();
         }
-        check(changedU && changedV, "the combined RGB mesh adjusts both axes");
-        Optics.fillMesh(combined, 0, 0, 0, EyePositionCalibration.EMPTY);
-        check(stock.equals(combined), "resetting eye position restores the stock UVs exactly");
+        check(!draft.canUndo() && draft.field().offset(12, 0) == 4, "older undo steps expire");
+        ControlPointCalibration before = draft.field();
+        draft.preview(before.withPoint(12, -20, 30));
+        draft.preview(before);
+        draft.commit(before);
+        check(!draft.canUndo(), "a gesture returning to its original position does not consume an undo step");
+        draft.preview(before.resize(3));
+        draft.commit(before);
+        check(draft.undo().equals(before), "undo restores both grid size and offsets");
+        check(!new ControlPointDraft(draft.field()).canUndo(), "a new editing session has no undo history");
     }
 
     private static void checkSurround() {

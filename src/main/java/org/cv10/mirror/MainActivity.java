@@ -4,6 +4,7 @@ package org.cv10.mirror;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.le.BluetoothLeScanner;
@@ -44,6 +45,8 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -55,15 +58,17 @@ import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private static final int CAPTURE = 100, BLUETOOTH = 101, NOTIFICATIONS = 102, SHIZUKU = 103, BLUETOOTH_GRANT = 104;
+    private static final int IMPORT_CALIBRATION = 105, EXPORT_CALIBRATION = 106;
     private static final String[] HEAD_MODES = {"居中", "跟随", "悬浮"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences options;
     private LinearLayout column, body;
     private TextView status, displayStatus, controller, permissionStatus;
-    private Button start, recenter, test, siemensStar, checkerboard, requestUsb, authorize, headsetBrightness;
-    private Button eyePosition;
-    private SeekBar horizontalCompensation, nasalTopCompensation, nasalBottomCompensation;
-    private EyePositionEditor eyePositionEditor;
+    private Button start, recenter, test, siemensStar, requestUsb, authorize, headsetBrightness, calibrate;
+    private RadioGroup calibrationPresets;
+    private ControlPointEditor calibrationEditor;
+    private int documentRequest;
+    private String exportProfile;
     private final Shizuku.OnRequestPermissionResultListener shizukuResult = this::shizukuResult;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
@@ -79,8 +84,13 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         options = MirrorApp.options(this);
+        if (saved != null) {
+            documentRequest = saved.getInt("calibrationDocumentRequest");
+            exportProfile = saved.getString("calibrationExportProfile");
+        }
         Shizuku.addRequestPermissionResultListener(shizukuResult);
         LinearLayout shell = stack();
+        addCalibrationPresets(shell);
         ScrollView scroll = new ScrollView(this);
         column = stack();
         column.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -130,22 +140,10 @@ public final class MainActivity extends Activity {
                 selected -> options.edit().putInt(MirrorApp.RETURN_SPEED, selected).apply());
 
         expandableSection("双眼校准", false);
+        calibrate = button("控制点补偿", this::editCalibration);
+        button("导入配置文件", this::importCalibration);
         test = button("双眼校准图", () -> toggleCalibration(CalibrationPattern.EYE_GRID));
-        siemensStar = button("西门子星图（瞳距校准）", () -> toggleCalibration(CalibrationPattern.SIEMENS_STAR));
-        horizontalCompensation = slider("双眼水平补偿", MirrorApp.compensationPixels(options),
-                -Optics.MAX_COMPENSATION_PX, Optics.MAX_COMPENSATION_PX, " px",
-                selected -> options.edit().putInt(MirrorApp.COMPENSATION_PX, selected).apply());
-        hint("每眼面板像素偏移。负值向内，正值向外。");
-        eyePosition = button("静态眼位校准", this::editEyePosition);
-        checkerboard = button("棋盘格（投影畸变校准）", () -> toggleCalibration(CalibrationPattern.CHECKERBOARD));
-        nasalTopCompensation = addNasalKeystone("鼻侧上角补偿", MirrorApp.NASAL_TOP);
-        nasalBottomCompensation = addNasalKeystone("鼻侧下角补偿", MirrorApp.NASAL_BOTTOM);
-        hint("一次观察一只眼。以棋盘格中线为准，把上下边各自调平。两眼的鼻侧角镜像联动，负值将对应边角向中心收。");
-        button("投影补偿归零", () -> {
-            nasalTopCompensation.setProgress(0);
-            nasalBottomCompensation.setProgress(0);
-            options.edit().putInt(MirrorApp.NASAL_TOP, 0).putInt(MirrorApp.NASAL_BOTTOM, 0).apply();
-        });
+        siemensStar = button("西门子星图", () -> toggleCalibration(CalibrationPattern.SIEMENS_STAR));
 
         expandableSection("刷新率", false);
         button("眼镜刷新率", this::panelChoices);
@@ -224,9 +222,22 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private SeekBar addNasalKeystone(String title, String key) {
-        return slider(title, MirrorApp.nasalKeystone(options, key), -Optics.MAX_KEYSTONE_PERCENT,
-                Optics.MAX_KEYSTONE_PERCENT, "%", selected -> options.edit().putInt(key, selected).apply());
+    private void addCalibrationPresets(LinearLayout shell) {
+        calibrationPresets = modeSelector(new String[]{"华为预设", "已保存配置"});
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.setMargins(dp(16), dp(5), dp(16), 0);
+        shell.addView(calibrationPresets, size);
+        refreshCalibrationPresets();
+        calibrationPresets.setOnCheckedChangeListener((group, id) ->
+                options.edit().putBoolean(MirrorApp.USE_SAVED_CALIBRATION, id == group.getChildAt(1).getId()).apply());
+    }
+
+    private void refreshCalibrationPresets() {
+        boolean available = MirrorApp.savedCalibration(options) != null;
+        calibrationPresets.setVisibility(available ? View.VISIBLE : View.GONE);
+        int selected = available && options.getBoolean(MirrorApp.USE_SAVED_CALIBRATION, true) ? 1 : 0;
+        RadioButton button = (RadioButton) calibrationPresets.getChildAt(selected);
+        if (!button.isChecked()) calibrationPresets.check(button.getId());
     }
 
     private void addActions(LinearLayout shell) {
@@ -252,6 +263,16 @@ public final class MainActivity extends Activity {
     }
 
     private void addModeSelector(String[] labels, int selected, IntConsumer changed) {
+        RadioGroup modes = modeSelector(labels);
+        body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
+        modes.check(modes.getChildAt(selected).getId());
+        modes.setOnCheckedChangeListener((group, id) -> {
+            int index = group.indexOfChild(group.findViewById(id));
+            if (index >= 0) changed.accept(index);
+        });
+    }
+
+    private RadioGroup modeSelector(String[] labels) {
         RadioGroup modes = new RadioGroup(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         modes.setPadding(dp(3), dp(3), dp(3), dp(3));
@@ -259,12 +280,7 @@ public final class MainActivity extends Activity {
         for (String label : labels) {
             modes.addView(modeButton(label), new RadioGroup.LayoutParams(0, -2, 1));
         }
-        body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
-        modes.check(modes.getChildAt(selected).getId());
-        modes.setOnCheckedChangeListener((group, id) -> {
-            int index = group.indexOfChild(group.findViewById(id));
-            if (index >= 0) changed.accept(index);
-        });
+        return modes;
     }
 
     private void addSurroundAngle() {
@@ -379,11 +395,18 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        if (eyePositionEditor != null) eyePositionEditor.dismiss();
+        if (calibrationEditor != null && documentRequest != EXPORT_CALIBRATION) calibrationEditor.dismiss();
         super.onStop();
     }
 
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("calibrationDocumentRequest", documentRequest);
+        out.putString("calibrationExportProfile", exportProfile);
+    }
+
     @Override protected void onDestroy() {
+        if (calibrationEditor != null) calibrationEditor.dismiss();
         Shizuku.removeRequestPermissionResultListener(shizukuResult);
         stopScan();
         super.onDestroy();
@@ -420,13 +443,11 @@ public final class MainActivity extends Activity {
         recenter.setEnabled(session != null && MirrorApp.headMode(options) != MirrorApp.HeadMode.FIXED);
         CalibrationPattern pattern = session == null ? CalibrationPattern.NONE : session.calibration();
         updateText(test, pattern == CalibrationPattern.EYE_GRID ? "返回手机画面" : "双眼校准图");
-        updateText(siemensStar, pattern == CalibrationPattern.SIEMENS_STAR ? "结束星图校准" : "西门子星图（瞳距校准）");
-        updateText(checkerboard, pattern == CalibrationPattern.CHECKERBOARD ? "结束棋盘格校准" : "棋盘格（投影畸变校准）");
+        updateText(siemensStar, pattern == CalibrationPattern.SIEMENS_STAR ? "结束星图预览" : "西门子星图");
         test.setEnabled(session != null);
         siemensStar.setEnabled(session != null);
-        eyePosition.setEnabled(session != null);
-        if (session == null && eyePositionEditor != null) eyePositionEditor.dismiss();
-        checkerboard.setEnabled(session != null);
+        calibrate.setEnabled(session != null);
+        if (session == null && calibrationEditor != null) calibrationEditor.dismiss();
         String address = options.getString(MirrorApp.CF20, "");
         String connection = address.isEmpty() ? "未选择手柄"
                 : session == null ? "已选择手柄，投屏时连接" : session.controllerStatus();
@@ -439,23 +460,86 @@ public final class MainActivity extends Activity {
         refreshStatus();
     }
 
-    private void editEyePosition() {
+    private void editCalibration() {
         MirrorService session = MirrorService.running;
-        if (session == null || eyePositionEditor != null) return;
-        eyePositionEditor = new EyePositionEditor(this, MirrorApp.eyePosition(options),
-                session::previewEyePosition, saved -> {
-                    MirrorApp.writeEyePosition(options, saved.field())
-                            .putInt(MirrorApp.COMPENSATION_PX, 0)
-                            .putInt(MirrorApp.NASAL_TOP, 0).putInt(MirrorApp.NASAL_BOTTOM, 0).apply();
-                    horizontalCompensation.setProgress(0);
-                    nasalTopCompensation.setProgress(0);
-                    nasalBottomCompensation.setProgress(0);
-                }, () -> {
-                    eyePositionEditor = null;
-                    session.finishEyePosition();
-                    refreshStatus();
+        if (session == null || calibrationEditor != null) return;
+        calibrationEditor = new ControlPointEditor(this, MirrorApp.activeCalibration(options),
+                session::previewCalibration, this::saveCalibration, this::exportCalibration, () -> {
+                    calibrationEditor = null;
+                    session.finishCalibration();
                 });
-        eyePositionEditor.show();
+        calibrationEditor.show();
+    }
+
+    private void saveCalibration(ControlPointCalibration field) {
+        MirrorApp.saveCalibration(options, field);
+        refreshCalibrationPresets();
+        Toast.makeText(this, "已保存并应用配置", Toast.LENGTH_SHORT).show();
+    }
+
+    private void importCalibration() {
+        chooseCalibrationDocument(IMPORT_CALIBRATION, new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), null);
+    }
+
+    private void exportCalibration(ControlPointCalibration field) {
+        chooseCalibrationDocument(EXPORT_CALIBRATION, new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, "CV10-校准.cv10"), field.encode());
+    }
+
+    private void chooseCalibrationDocument(int request, Intent intent, String profile) {
+        if (documentRequest != 0) return;
+        documentRequest = request;
+        exportProfile = profile;
+        try {
+            startActivityForResult(intent, request);
+        } catch (ActivityNotFoundException unavailable) {
+            documentRequest = 0;
+            exportProfile = null;
+            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void readCalibrationFile(Uri uri) {
+        new Thread(() -> {
+            try (var input = getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new IOException("Unable to open profile");
+                byte[] bytes = input.readNBytes(ControlPointCalibration.MAX_FILE_BYTES + 1);
+                if (bytes.length > ControlPointCalibration.MAX_FILE_BYTES) throw new IOException("Profile too large");
+                ControlPointCalibration field = ControlPointCalibration.decode(new String(bytes, StandardCharsets.UTF_8));
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    ControlPointCalibration saved = MirrorApp.savedCalibration(options);
+                    if (saved == null || field.equals(saved)) saveCalibration(field);
+                    else new AlertDialog.Builder(this).setMessage("用导入文件替换已保存配置？")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("替换", (dialog, item) -> saveCalibration(field)).show();
+                });
+            } catch (IOException | IllegalArgumentException | SecurityException invalid) {
+                calibrationFileMessage("导入失败。请选择有效的 CV10 校准文件。");
+            }
+        }, "CV10 calibration import").start();
+    }
+
+    private void writeCalibrationFile(Uri uri, String profile) {
+        new Thread(() -> {
+            try (var output = getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new IOException("Unable to open destination");
+                output.write(profile.getBytes(StandardCharsets.UTF_8));
+                output.flush();
+            } catch (IOException | SecurityException failed) {
+                calibrationFileMessage("未能写入校准文件");
+                return;
+            }
+            calibrationFileMessage("已导出校准文件");
+        }, "CV10 calibration export").start();
+    }
+
+    private void calibrationFileMessage(String message) {
+        main.post(() -> {
+            if (!isDestroyed()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        });
     }
 
     private static void updateText(TextView view, String value) {
@@ -476,6 +560,15 @@ public final class MainActivity extends Activity {
         if (request == CAPTURE && result == RESULT_OK && data != null) {
             startForegroundService(new Intent(this, MirrorService.class).setAction(MirrorService.START)
                     .putExtra(MirrorService.RESULT, result).putExtra(MirrorService.CONSENT, data));
+        }
+        if (request == IMPORT_CALIBRATION || request == EXPORT_CALIBRATION) {
+            documentRequest = 0;
+            String profile = exportProfile;
+            exportProfile = null;
+            Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+            if (uri == null) return;
+            if (request == IMPORT_CALIBRATION) readCalibrationFile(uri);
+            else if (profile != null) writeCalibrationFile(uri, profile);
         }
     }
 
