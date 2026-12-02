@@ -42,8 +42,9 @@ public final class MirrorApp extends Application {
     static final String COMPENSATION_PX = "horizontalCompensationPx";
     static final String NASAL_TOP = "nasalTopKeystonePercent";
     static final String NASAL_BOTTOM = "nasalBottomKeystonePercent";
-    static final String EYE_POSITION_LEFT = "eyePositionLeftV1";
-    static final String EYE_POSITION_RIGHT = "eyePositionRightV1";
+    static final String EYE_POSITION = "eyePositionV1";
+    private static final String EYE_POSITION_LEFT = "eyePositionLeftV1";
+    private static final String EYE_POSITION_RIGHT = "eyePositionRightV1";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
     static final String AUDIO = "audio";
@@ -117,9 +118,20 @@ public final class MirrorApp extends Application {
     }
 
     static EyePositionCalibration.Setup eyePosition(SharedPreferences options) {
-        return new EyePositionCalibration.Setup(
-                EyePositionCalibration.decode(options.getString(EYE_POSITION_LEFT, "")),
-                EyePositionCalibration.decode(options.getString(EYE_POSITION_RIGHT, "")), -1, -1);
+        EyePositionCalibration field = EyePositionCalibration.decode(options.getString(EYE_POSITION, ""));
+        if (!options.contains(EYE_POSITION)) {
+            // The earlier preview stored the two eyes separately.
+            field = EyePositionCalibration.decode(options.getString(EYE_POSITION_LEFT, ""));
+            if (field.isEmpty()) {
+                field = EyePositionCalibration.decode(options.getString(EYE_POSITION_RIGHT, "")).mirrored();
+            }
+        }
+        return new EyePositionCalibration.Setup(field, -1, -1);
+    }
+
+    static SharedPreferences.Editor writeEyePosition(SharedPreferences options, EyePositionCalibration field) {
+        return options.edit().putString(EYE_POSITION, field.encode())
+                .remove(EYE_POSITION_LEFT).remove(EYE_POSITION_RIGHT);
     }
 
     static int headsetBrightness(SharedPreferences options) {

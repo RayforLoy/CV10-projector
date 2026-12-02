@@ -12,16 +12,15 @@ final class EyePositionCalibration {
     static final int MAX_OFFSET = 80; // Tenths of one percent of the checkerboard dimension.
     static final float CHART_ASPECT = 1.5f;
     static final EyePositionCalibration EMPTY = new EyePositionCalibration(new int[POINTS * 2]);
-    static final Setup DEFAULT = new Setup(EMPTY, EMPTY, -1, -1);
+    static final Setup DEFAULT = new Setup(EMPTY, -1, -1);
 
     // Smoothstep's maximum slope is 1.5. Limiting adjacent samples gives each
     // component a gradient sum <= 2 * 1.5 * 4 * 0.065 = 0.78, so the inverse converges.
     private static final int MAX_NEIGHBOR_STEP = 65;
     private static final double OFFSET_SCALE = 0.001;
 
-    record Setup(EyePositionCalibration left, EyePositionCalibration right, int eye, int point) {
-        EyePositionCalibration forEye(int index) { return index == 0 ? left : right; }
-    }
+    /** The field is stored in left-eye coordinates. The other values select the preview. */
+    record Setup(EyePositionCalibration field, int eye, int point) {}
 
     private final int[] offsets;
     private final boolean empty;
@@ -35,6 +34,21 @@ final class EyePositionCalibration {
 
     boolean isEmpty() { return empty; }
     int offset(int point, int axis) { return offsets[point * 2 + axis]; }
+
+    static int mirrorPoint(int point) {
+        return point + SIDE - 1 - 2 * (point % SIDE);
+    }
+
+    EyePositionCalibration mirrored() {
+        if (empty) return EMPTY;
+        int[] reflected = new int[offsets.length];
+        for (int point = 0; point < POINTS; point++) {
+            int target = mirrorPoint(point) * 2;
+            reflected[target] = -offset(point, 0);
+            reflected[target + 1] = offset(point, 1);
+        }
+        return new EyePositionCalibration(reflected);
+    }
 
     EyePositionCalibration withOffset(int point, int axis, int requested) {
         if (point == CENTER) return this;

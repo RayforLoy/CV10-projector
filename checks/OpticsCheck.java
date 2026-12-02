@@ -160,6 +160,13 @@ public final class OpticsCheck {
         adjusted.inverse(0.95, 0.535, value);
         check(close(value[0], 1) && close(value[1], 0.5),
                 "the corrected nasal point samples its original position");
+        EyePositionCalibration mirrored = adjusted.mirrored();
+        int otherNose = EyePositionCalibration.mirrorPoint(nose);
+        check(otherNose == 2 * EyePositionCalibration.SIDE && mirrored.offset(otherNose, 0) == 50
+                        && mirrored.offset(otherNose, 1) == 35 && mirrored.mirrored().equals(adjusted),
+                "the other eye reflects the column and horizontal offset while sharing vertical offset");
+        mirrored.inverse(0.05, 0.535, value);
+        check(close(value[0], 0) && close(value[1], 0.5), "mirrored nasal point samples its original position");
         for (int row = -2; row <= 22; row++) {
             for (int column = -2; column <= 22; column++) {
                 double u = column / 20.0, v = row / 20.0;

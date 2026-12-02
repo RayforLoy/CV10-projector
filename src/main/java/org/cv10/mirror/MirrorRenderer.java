@@ -238,7 +238,7 @@ final class MirrorRenderer {
     private float cursorX, cursorY;
     private int compensationPixels;
     private int nasalTop, nasalBottom;
-    private int dirtyMeshes = 0b11;
+    private boolean meshDirty = true;
     private EyePositionCalibration.Setup eyePosition = EyePositionCalibration.DEFAULT;
     private int portraitSize = MirrorApp.DEFAULT_PORTRAIT_SIZE, landscapeSize = MirrorApp.DEFAULT_LANDSCAPE_SIZE;
     private int portraitHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
@@ -328,11 +328,9 @@ final class MirrorRenderer {
             if (this.nasalTop != nasalTop || this.nasalBottom != nasalBottom) {
                 this.nasalTop = nasalTop;
                 this.nasalBottom = nasalBottom;
-                dirtyMeshes = 0b11;
+                meshDirty = true;
             }
-            for (int eye = 0; eye < mesh.length; eye++) {
-                if (!this.eyePosition.forEye(eye).equals(eyePosition.forEye(eye))) dirtyMeshes |= 1 << eye;
-            }
+            meshDirty |= !this.eyePosition.field().equals(eyePosition.field());
             this.eyePosition = eyePosition;
             compensationPixels = Optics.clampCompensation(pixels);
             for (int eye = 0; eye < eyeOffsets.length; eye++) {
@@ -426,14 +424,15 @@ final class MirrorRenderer {
     }
 
     private void uploadMesh() {
+        EyePositionCalibration left = eyePosition.field();
+        EyePositionCalibration right = left.mirrored();
         for (int eye = 0; eye < mesh.length; eye++) {
-            if ((dirtyMeshes & (1 << eye)) == 0) continue;
-            Optics.fillMesh(meshScratch, eye, nasalTop, nasalBottom, eyePosition.forEye(eye));
+            Optics.fillMesh(meshScratch, eye, nasalTop, nasalBottom, eye == 0 ? left : right);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, meshScratch.remaining() * Float.BYTES,
                     meshScratch, GLES20.GL_STATIC_DRAW);
         }
-        dirtyMeshes = 0;
+        meshDirty = false;
     }
 
     private void createCapture() {
@@ -587,7 +586,7 @@ final class MirrorRenderer {
                     (point / EyePositionCalibration.SIDE) / (float) steps);
         }
         if (calibration == CalibrationPattern.SIEMENS_STAR) compensationReadout.update(compensationPixels);
-        if (dirtyMeshes != 0) uploadMesh();
+        if (meshDirty) uploadMesh();
         for (int eye = 0; eye < mesh.length; eye++) {
             GLES20.glUniform1f(eyeOffset, eyeOffsets[eye]);
             // The first matrix column rotates the horizontal eye separation into the anchor's frame.

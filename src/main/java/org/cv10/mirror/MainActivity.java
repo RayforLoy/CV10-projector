@@ -444,8 +444,7 @@ public final class MainActivity extends Activity {
         if (session == null || eyePositionEditor != null) return;
         eyePositionEditor = new EyePositionEditor(this, MirrorApp.eyePosition(options),
                 session::previewEyePosition, saved -> {
-                    options.edit().putString(MirrorApp.EYE_POSITION_LEFT, saved.left().encode())
-                            .putString(MirrorApp.EYE_POSITION_RIGHT, saved.right().encode())
+                    MirrorApp.writeEyePosition(options, saved.field())
                             .putInt(MirrorApp.COMPENSATION_PX, 0)
                             .putInt(MirrorApp.NASAL_TOP, 0).putInt(MirrorApp.NASAL_BOTTOM, 0).apply();
                     horizontalCompensation.setProgress(0);

@@ -20,39 +20,39 @@ import java.util.function.Consumer;
 final class EyePositionEditor {
     private final Activity activity;
     private final Consumer<EyePositionCalibration.Setup> preview;
-    private final EyePositionCalibration[] fields;
+    private EyePositionCalibration field;
     private final Button[] points = new Button[EyePositionCalibration.POINTS];
     private final TextView[] readouts = new TextView[2];
     private final SeekBar[] sliders = new SeekBar[2];
     private final TextView selection;
     private final AlertDialog dialog;
-    private int eye, point = noseMidpoint(0);
+    private int eye, point = EyePositionCalibration.CENTER + EyePositionCalibration.SIDE / 2;
 
     EyePositionEditor(Activity activity, EyePositionCalibration.Setup saved,
                       Consumer<EyePositionCalibration.Setup> preview,
                       Consumer<EyePositionCalibration.Setup> save, Runnable close) {
         this.activity = activity;
         this.preview = preview;
-        fields = new EyePositionCalibration[]{saved.left(), saved.right()};
+        field = saved.field();
 
         ScrollView scroll = new ScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(20), dp(8), dp(20), dp(4));
         scroll.addView(body);
-        TextView instruction = text("点选控制点，在镜片里看黄色标记和格线。正值向右、向下，中心是固定参考。");
+        TextView instruction = text("两眼镜像联动。点选控制点，观察镜片里的黄色标记。正值向右、向下，中心固定。");
         body.addView(instruction);
 
         RadioGroup eyes = new RadioGroup(activity);
         eyes.setOrientation(LinearLayout.HORIZONTAL);
-        RadioButton left = eyeButton("左眼");
-        RadioButton right = eyeButton("右眼");
+        RadioButton left = eyeButton("预览左眼");
+        RadioButton right = eyeButton("预览右眼");
         eyes.addView(left, new RadioGroup.LayoutParams(0, dp(44), 1));
         eyes.addView(right, new RadioGroup.LayoutParams(0, dp(44), 1));
         eyes.check(left.getId());
         eyes.setOnCheckedChangeListener((group, id) -> {
             eye = id == right.getId() ? 1 : 0;
-            point = noseMidpoint(eye);
+            point = EyePositionCalibration.mirrorPoint(point);
             updatePreview();
         });
         body.addView(eyes);
@@ -63,9 +63,9 @@ final class EyePositionEditor {
         addSlider(body, 0, "横向偏移");
         addSlider(body, 1, "纵向偏移");
         Button reset = new Button(activity);
-        reset.setText("重置当前眼");
+        reset.setText("重置校准");
         reset.setOnClickListener(view -> {
-            fields[eye] = EyePositionCalibration.EMPTY;
+            field = EyePositionCalibration.EMPTY;
             updatePreview();
         });
         body.addView(reset);
@@ -129,7 +129,7 @@ final class EyePositionEditor {
             @Override public void onStopTrackingTouch(SeekBar bar) {}
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (!fromUser) return;
-                fields[eye] = fields[eye].withOffset(point, axis, value);
+                field = field.withOffset(leftEyePoint(point), axis, reflectOffset(axis, value));
                 updatePreview();
             }
         });
@@ -138,11 +138,11 @@ final class EyePositionEditor {
     }
 
     private void updatePreview() {
-        EyePositionCalibration field = fields[eye];
         for (int i = 0; i < points.length; i++) {
             Button button = points[i];
             boolean selected = point == i;
-            boolean adjusted = field.offset(i, 0) != 0 || field.offset(i, 1) != 0;
+            int sourcePoint = leftEyePoint(i);
+            boolean adjusted = field.offset(sourcePoint, 0) != 0 || field.offset(sourcePoint, 1) != 0;
             button.setSelected(selected);
             button.setText(i == EyePositionCalibration.CENTER ? "＋" : adjusted ? "◆" : "•");
             button.setBackgroundTintList(ColorStateList.valueOf(activity.getColor(
@@ -153,7 +153,7 @@ final class EyePositionEditor {
                 : activity.getString(R.string.eye_position_control_point,
                         1 + point / EyePositionCalibration.SIDE, 1 + point % EyePositionCalibration.SIDE));
         for (int axis = 0; axis < sliders.length; axis++) {
-            int offset = field.offset(point, axis);
+            int offset = reflectOffset(axis, field.offset(leftEyePoint(point), axis));
             String value = activity.getString(R.string.eye_offset_percent, offset / 10.0);
             sliders[axis].setEnabled(point != EyePositionCalibration.CENTER);
             sliders[axis].setProgress(offset);
@@ -165,13 +165,14 @@ final class EyePositionEditor {
     }
 
     private EyePositionCalibration.Setup setup() {
-        return new EyePositionCalibration.Setup(fields[0], fields[1], eye, point);
+        return new EyePositionCalibration.Setup(field, eye, point);
     }
 
-    private static int noseMidpoint(int eye) {
-        return (EyePositionCalibration.SIDE / 2) * EyePositionCalibration.SIDE
-                + (eye == 0 ? EyePositionCalibration.SIDE - 1 : 0);
+    private int leftEyePoint(int displayed) {
+        return eye == 0 ? displayed : EyePositionCalibration.mirrorPoint(displayed);
     }
+
+    private int reflectOffset(int axis, int value) { return eye == 1 && axis == 0 ? -value : value; }
 
     private TextView text(String content) {
         TextView view = new TextView(activity);

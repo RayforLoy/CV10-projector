@@ -59,7 +59,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
                     MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND_ANGLE, MirrorApp.COMPENSATION_PX,
-                    MirrorApp.NASAL_TOP, MirrorApp.NASAL_BOTTOM, MirrorApp.EYE_POSITION_LEFT, MirrorApp.EYE_POSITION_RIGHT,
+                    MirrorApp.NASAL_TOP, MirrorApp.NASAL_BOTTOM, MirrorApp.EYE_POSITION,
                     MirrorApp.AMBIENT_LIGHT, MirrorApp.AMBIENT_LIFT_DARK, MirrorApp.AMBIENT_SAMPLE, MirrorApp.AMBIENT_GAIN,
                     MirrorApp.AMBIENT_RELATIVE_WIDTH, MirrorApp.AMBIENT_ANGLE, MirrorApp.AMBIENT_WIDTH -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
