@@ -37,7 +37,11 @@ final class AmbientPalette {
                     sum += texture2D(phone, st).rgb;
                 }
             }
-            gl_FragColor = vec4(sum / 15.0, blend);
+            vec3 color = sum / 15.0;
+            float peak = max(max(color.r, color.g), color.b);
+            // Lift dim edges without washing out the hue or lighting up a black frame.
+            float level = 0.36 * sqrt(max(0.0, peak - 1.0 / 255.0));
+            gl_FragColor = vec4(color * (level / max(peak, 1.0 / 255.0)), blend);
         }
         """;
     private final FloatBuffer triangle = ByteBuffer.allocateDirect(6 * Float.BYTES)
@@ -105,7 +109,7 @@ final class AmbientPalette {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
-            throw new IllegalStateException("边缘色光缓冲区创建失败 (0x" + Integer.toHexString(status) + ")");
+            throw new IllegalStateException("沉浸模式缓冲区创建失败 (0x" + Integer.toHexString(status) + ")");
         }
     }
 }

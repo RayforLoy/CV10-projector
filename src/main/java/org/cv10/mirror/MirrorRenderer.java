@@ -87,7 +87,7 @@ final class MirrorRenderer {
                 vec3 topOrBottom = texture2D(ambientPalette, vec2(rim.x, verticalSide)).rgb;
                 color = mix(side, topOrBottom, distance.y / (distance.x + distance.y));
             }
-            return color * (0.20 * (1.0 - smoothstep(0.0, 1.0, max(distance.x, distance.y))));
+            return color * (1.0 - smoothstep(0.0, 1.0, max(distance.x, distance.y)));
         }
 
         vec3 paint(vec3 ray) {
