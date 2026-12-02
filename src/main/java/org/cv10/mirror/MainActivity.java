@@ -42,6 +42,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -59,7 +60,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences options;
     private LinearLayout column, body;
     private TextView status, displayStatus, controller, permissionStatus;
-    private Button start, recenter, test, siemensStar, requestUsb, authorize;
+    private Button start, recenter, test, siemensStar, checkerboard, requestUsb, authorize, headsetBrightness;
     private final Shizuku.OnRequestPermissionResultListener shizukuResult = this::shizukuResult;
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
@@ -132,6 +133,15 @@ public final class MainActivity extends Activity {
                 -Optics.MAX_COMPENSATION_PX, Optics.MAX_COMPENSATION_PX, " px",
                 selected -> options.edit().putInt(MirrorApp.COMPENSATION_PX, selected).apply());
         hint("每眼面板像素偏移。负值向内，正值向外。");
+        checkerboard = button("棋盘格（投影畸变校准）", () -> toggleCalibration(CalibrationPattern.CHECKERBOARD));
+        SeekBar nasalTop = addNasalKeystone("鼻侧上角补偿", MirrorApp.NASAL_TOP);
+        SeekBar nasalBottom = addNasalKeystone("鼻侧下角补偿", MirrorApp.NASAL_BOTTOM);
+        hint("一次观察一只眼。以棋盘格中线为准，把上下边各自调平。两眼的鼻侧角镜像联动，负值将对应边角向中心收。");
+        button("投影补偿归零", () -> {
+            nasalTop.setProgress(0);
+            nasalBottom.setProgress(0);
+            options.edit().putInt(MirrorApp.NASAL_TOP, 0).putInt(MirrorApp.NASAL_BOTTOM, 0).apply();
+        });
 
         expandableSection("刷新率", false);
         button("眼镜刷新率", this::panelChoices);
@@ -139,6 +149,7 @@ public final class MainActivity extends Activity {
 
         expandableSection("声音与亮度", false);
         button("媒体输出", this::audioChoices);
+        headsetBrightness = button("眼镜亮度", this::headsetBrightnessChoices);
         button("投屏后手机亮度", this::brightnessChoices);
         toggle("投屏时延长亮屏时间", MirrorApp.KEEP_ON, true);
 
@@ -207,6 +218,11 @@ public final class MainActivity extends Activity {
             options.edit().putString(MirrorApp.HEAD_MODE, MirrorApp.HeadMode.values()[index].name()).apply();
             refreshStatus();
         });
+    }
+
+    private SeekBar addNasalKeystone(String title, String key) {
+        return slider(title, MirrorApp.nasalKeystone(options, key), -Optics.MAX_KEYSTONE_PERCENT,
+                Optics.MAX_KEYSTONE_PERCENT, "%", selected -> options.edit().putInt(key, selected).apply());
     }
 
     private void addActions(LinearLayout shell) {
@@ -396,8 +412,10 @@ public final class MainActivity extends Activity {
         CalibrationPattern pattern = session == null ? CalibrationPattern.NONE : session.calibration();
         updateText(test, pattern == CalibrationPattern.EYE_GRID ? "返回手机画面" : "双眼校准图");
         updateText(siemensStar, pattern == CalibrationPattern.SIEMENS_STAR ? "结束星图校准" : "西门子星图（瞳距校准）");
+        updateText(checkerboard, pattern == CalibrationPattern.CHECKERBOARD ? "结束棋盘格校准" : "棋盘格（投影畸变校准）");
         test.setEnabled(session != null);
         siemensStar.setEnabled(session != null);
+        checkerboard.setEnabled(session != null);
         String address = options.getString(MirrorApp.CF20, "");
         String connection = address.isEmpty() ? "未选择手柄"
                 : session == null ? "已选择手柄，投屏时连接" : session.controllerStatus();
@@ -475,6 +493,50 @@ public final class MainActivity extends Activity {
                     options.edit().putString(MirrorApp.AUDIO, values.get(index)).apply();
                     if (MirrorService.running == null) ((MirrorApp) getApplication()).settings.refresh();
                 });
+    }
+
+    private void headsetBrightnessChoices() {
+        UsbManager usb = getSystemService(UsbManager.class);
+        UsbDevice device = Headset.find(usb);
+        if (device == null) {
+            message("请先连接 CV10 眼镜。");
+            return;
+        }
+        if (!usb.hasPermission(device)) {
+            requestUsbPermission();
+            return;
+        }
+        headsetBrightness.setEnabled(false);
+        Headset.readBrightness(usb, result -> main.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            headsetBrightness.setEnabled(true);
+            if (result < 0) {
+                headsetBrightnessError(result);
+                return;
+            }
+            String[] levels = new String[Headset.BRIGHTNESS_MAX + 1];
+            for (int level = 0; level < levels.length; level++) {
+                levels[level] = (level + 1) + " 档";
+            }
+            levels[0] += "（最低）";
+            levels[Headset.BRIGHTNESS_MAX] += "（最高）";
+            choose("眼镜亮度", levels, result, level -> applyHeadsetBrightness(usb, level));
+        }));
+    }
+
+    private void applyHeadsetBrightness(UsbManager usb, int level) {
+        headsetBrightness.setEnabled(false);
+        Headset.setBrightness(usb, level, result -> main.post(() -> {
+            if (result >= 0) options.edit().putInt(MirrorApp.HEADSET_BRIGHTNESS, result).apply();
+            if (isFinishing() || isDestroyed()) return;
+            headsetBrightness.setEnabled(true);
+            if (result < 0) headsetBrightnessError(result);
+            else Toast.makeText(this, "眼镜亮度已设为 " + (result + 1) + " 档", Toast.LENGTH_SHORT).show();
+        }));
+    }
+
+    private void headsetBrightnessError(int result) {
+        message(result == Headset.BRIGHTNESS_UNAVAILABLE ? "请确认 CV10 已连接并允许 USB 访问。" : "眼镜亮度读取或设置失败，请重试。");
     }
 
     private void brightnessChoices() {

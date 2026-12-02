@@ -4,7 +4,7 @@ package org.cv10.mirror;
 record AmbientOptions(boolean enabled, boolean liftDark, int samplePercent, int gainPercent,
                       boolean relativeWidth, int angleDegrees, int widthPercent) {
     static final int MAX_SAMPLE_PERCENT = 40;
-    static final int MAX_GAIN_PERCENT = 200;
+    static final int MAX_GAIN_PERCENT = 500;
     static final int MAX_ANGLE_DEGREES = 25;
     static final int MAX_WIDTH_PERCENT = 60;
     static final AmbientOptions DEFAULT = new AmbientOptions(false, true, 18, 100, false, 10, 20);

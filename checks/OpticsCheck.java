@@ -9,8 +9,11 @@ public final class OpticsCheck {
         FloatBuffer left = Optics.mesh(0), right = Optics.mesh(1);
         check(left.remaining() == Optics.VERTICES * 8, "left strip length");
         check(right.remaining() == Optics.VERTICES * 8, "right strip length");
-        check(left.get(0) == -1 && left.get(1) == -1, "left physical orientation");
-        check(right.get(0) == 1 && right.get(1) == 1, "right physical orientation");
+        check(left.get(8) == -1 && left.get(9) == -1, "left physical orientation");
+        check(right.get(8) == 1 && right.get(9) == 1, "right physical orientation");
+        check(Optics.STEPS == 32, "stock mesh spacing");
+        checkStockTriangles(left);
+        checkStockTriangles(right);
         FloatBuffer uv = FloatBuffer.allocate(2);
         Optics.uv(uv, 0, 1, 0.5, 0.5);
         check(uv.get(0) > 0.5 && uv.get(1) == 0.5f, "left optical center bias");
@@ -18,6 +21,7 @@ public final class OpticsCheck {
         Optics.uv(uv, 1, 1, 0.5, 0.5);
         check(uv.get(0) == 0.5f && uv.get(1) < 0.5, "right optical center bias");
         checkCompensation();
+        checkKeystone();
         checkSurround();
         checkViewOptions();
         controllerButtonFlags();
@@ -44,6 +48,24 @@ public final class OpticsCheck {
         System.out.println("CV10 optics, surround, follow, floating, controller aim, touchpad and trigger checks passed");
     }
 
+    private static void checkStockTriangles(FloatBuffer strip) {
+        int triangles = 0;
+        for (int i = 2; i < Optics.VERTICES; i++) {
+            int a = (i - 2) * 8, b = (i - 1) * 8, c = i * 8;
+            float abX = strip.get(b) - strip.get(a), abY = strip.get(b + 1) - strip.get(a + 1);
+            float acX = strip.get(c) - strip.get(a), acY = strip.get(c + 1) - strip.get(a + 1);
+            float area = abX * acY - abY * acX;
+            if (area == 0) continue;
+            check(area * ((i & 1) == 0 ? 1 : -1) == -2f / (Optics.STEPS * Optics.STEPS),
+                    "strip triangles retain their physical size and winding");
+            float diagonal = Math.max(abX * abY, Math.max(acX * acY, (acX - abX) * (acY - abY)));
+            check(diagonal == 2f / (Optics.STEPS * Optics.STEPS),
+                    "triangles share the stock panel-space diagonal");
+            triangles++;
+        }
+        check(triangles == 2 * Optics.STEPS * Optics.STEPS, "degenerate joins add no visible triangles");
+    }
+
     private static void checkCompensation() {
         check(Optics.clampCompensation(-200) == -100 && Optics.clampCompensation(200) == 100,
                 "pixel compensation stays within the slider limits");
@@ -67,6 +89,53 @@ public final class OpticsCheck {
                         "mapped star centre reaches the requested panel pixel");
                 check(close(mapped.get(1), 0.5), "compensation preserves the vertical centre");
             }
+        }
+    }
+
+    private static void checkKeystone() {
+        check(Optics.clampKeystone(-24) == -15 && Optics.clampKeystone(24) == 15,
+                "nasal calibration stays within the slider limits");
+        for (int eye = 0; eye < 2; eye++) {
+            double nose = eye == 0 ? 1 : 0;
+            double temple = 1 - nose;
+            check(close(Optics.keystoneV(eye, nose, -0.06, 0.12, -0.08), 0),
+                    "positive upper adjustment expands the nose corner upward");
+            check(close(Optics.keystoneV(eye, nose, 0.96, 0.12, -0.08), 1),
+                    "negative lower adjustment pulls the nose corner upward");
+            check(close(Optics.keystoneV(eye, temple, 0.17, 0.12, -0.08), 0.17),
+                    "the temporal edge stays fixed");
+            for (int u = 0; u <= 8; u++) {
+                double x = u / 8.0;
+                check(close(Optics.keystoneV(eye, x, 0.5, 0.12, -0.08), 0.5),
+                        "the middle line and optical center stay fixed");
+                for (double top : new double[]{-0.15, 0, 0.15}) {
+                    for (double bottom : new double[]{-0.15, 0, 0.15}) {
+                        double previous = -Double.MAX_VALUE;
+                        for (int v = -16; v <= 32; v++) {
+                            double y = v / 16.0;
+                            double sample = Optics.keystoneV(eye, x, y, top, bottom);
+                            check(Double.isFinite(sample) && sample > previous,
+                                    "the correction is monotonic through the visible and offscreen regions");
+                            check(close(sample, Optics.keystoneV(1 - eye, 1 - x, y, top, bottom)),
+                                    "both eyes mirror the same nasal adjustment");
+                            previous = sample;
+                        }
+                    }
+                }
+            }
+            FloatBuffer original = Optics.mesh(eye);
+            FloatBuffer adjusted = Optics.mesh(eye, 12, -8);
+            boolean changed = false;
+            for (int i = 0; i < original.limit(); i++) {
+                if (i % 8 < 2 || i % 2 == 0) {
+                    check(original.get(i) == adjusted.get(i), "panel positions and RGB horizontal UVs stay fixed");
+                } else if (original.get(i) != adjusted.get(i)) {
+                    changed = true;
+                }
+            }
+            check(changed, "the per-eye mesh contains the combined vertical UV adjustment");
+            Optics.fillMesh(adjusted, eye, 0, 0);
+            check(original.equals(adjusted), "resetting the reused buffer restores the original mesh exactly");
         }
     }
 

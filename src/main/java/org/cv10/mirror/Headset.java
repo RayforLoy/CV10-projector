@@ -20,20 +20,26 @@ final class Headset implements AutoCloseable {
     static final int UNKNOWN = -1;
     static final int OFF = 0;
     static final int WORN = 1;
+    static final int BRIGHTNESS_MAX = Cv10Brightness.MAX;
+    static final int BRIGHTNESS_UNAVAILABLE = Cv10Brightness.UNAVAILABLE;
+    static final int BRIGHTNESS_FAILED = Cv10Brightness.FAILED;
     private final UsbManager usb;
     private final UsbDevice device;
     private final Cv10PanelWake panel = new Cv10PanelWake();
     private final MirrorRenderer renderer;
     private final IntConsumer wearChanged;
     private final Thread worker;
+    private final int savedBrightness;
     private volatile boolean running = true, tracking;
 
-    Headset(UsbManager usb, UsbDevice device, MirrorRenderer renderer, IntConsumer wearChanged, boolean tracking) {
+    Headset(UsbManager usb, UsbDevice device, MirrorRenderer renderer, IntConsumer wearChanged, boolean tracking,
+            int savedBrightness) {
         this.usb = usb;
         this.device = device;
         this.renderer = renderer;
         this.wearChanged = wearChanged;
         this.tracking = tracking;
+        this.savedBrightness = savedBrightness;
         worker = new Thread(this::run, "CV10 headset USB");
         worker.start();
     }
@@ -47,6 +53,10 @@ final class Headset implements AutoCloseable {
         return null;
     }
 
+    static void readBrightness(UsbManager usb, IntConsumer result) { Cv10Brightness.read(usb, result); }
+
+    static void setBrightness(UsbManager usb, int level, IntConsumer result) { Cv10Brightness.set(usb, level, result); }
+
     void setTracking(boolean enabled) { tracking = enabled; }
 
     private void run() {
@@ -56,17 +66,17 @@ final class Headset implements AutoCloseable {
             if (port == null) throw new IllegalStateException("USB open failed");
             for (int i = 0; running && i < device.getInterfaceCount(); i++) {
                 UsbInterface hid = device.getInterface(i);
-                if (hid.getInterfaceClass() != UsbConstants.USB_CLASS_HID || hid.getId() != 3) continue;
+                if (!Cv10Brightness.matches(hid)) continue;
                 for (int e = 0; e < hid.getEndpointCount(); e++) {
                     UsbEndpoint endpoint = hid.getEndpoint(e);
                     if (endpoint.getAddress() != 0x84 || endpoint.getType() != UsbConstants.USB_ENDPOINT_XFER_INT) continue;
-                    if (!port.claimInterface(hid, false) && !port.claimInterface(hid, true)) {
+                    if (!Cv10Brightness.claim(device, port, hid)) {
                         throw new IllegalStateException("CV10 HID interface busy");
                     }
                     try {
                         read(port, hid, endpoint);
                     } finally {
-                        port.releaseInterface(hid);
+                        Cv10Brightness.release(port, hid);
                     }
                     return;
                 }
@@ -84,6 +94,7 @@ final class Headset implements AutoCloseable {
         int iface = hid.getId();
         boolean wear = sensor(port, iface, 5, 4);
         panel.request(usb, device, true);
+        Cv10Brightness.restore(port, iface, savedBrightness);
         int currentWear = UNKNOWN, stableWear = UNKNOWN, consecutive = 0;
         long lastWearMs = 0, lastValidWear = SystemClock.elapsedRealtime(), nextImuTryMs = 0;
         byte[] wearByte = new byte[1];
@@ -97,7 +108,7 @@ final class Headset implements AutoCloseable {
                 long now = SystemClock.elapsedRealtime();
                 if (wear && now - lastWearMs >= 200) {
                     lastWearMs = now;
-                    int bytes = port.controlTransfer(0xa1, 1, 0x304, iface, wearByte, 1, 150);
+                    int bytes = getFeatureReport(port, iface, 4, wearByte, 150);
                     if (bytes == 1 && (wearByte[0] == OFF || wearByte[0] == WORN)) {
                         lastValidWear = now;
                         consecutive = wearByte[0] == currentWear ? consecutive + 1 : 1;
@@ -159,7 +170,19 @@ final class Headset implements AutoCloseable {
 
     private static boolean sensor(UsbDeviceConnection port, int iface, int code, int id) {
         byte[] bytes = {(byte) code, (byte) id, 0, 0, 0};
-        return port.controlTransfer(0x21, 9, 0x300 | code, iface, bytes, bytes.length, 300) == bytes.length;
+        return setFeatureReport(port, iface, code, bytes, 300) == bytes.length;
+    }
+
+    static int getFeatureReport(UsbDeviceConnection port, int iface, int report, byte[] bytes, int timeoutMs) {
+        synchronized (port) {
+            return port.controlTransfer(0xa1, 1, 0x0300 | report, iface, bytes, bytes.length, timeoutMs);
+        }
+    }
+
+    static int setFeatureReport(UsbDeviceConnection port, int iface, int report, byte[] bytes, int timeoutMs) {
+        synchronized (port) {
+            return port.controlTransfer(0x21, 9, 0x0300 | report, iface, bytes, bytes.length, timeoutMs);
+        }
     }
 
     @Override public void close() {

@@ -40,10 +40,13 @@ public final class MirrorApp extends Application {
     static final String AMBIENT_ANGLE = "ambientAngleDegrees";
     static final String AMBIENT_WIDTH = "ambientWidthPercent";
     static final String COMPENSATION_PX = "horizontalCompensationPx";
+    static final String NASAL_TOP = "nasalTopKeystonePercent";
+    static final String NASAL_BOTTOM = "nasalBottomKeystonePercent";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
     static final String AUDIO = "audio";
     static final String BRIGHTNESS = "brightness";
+    static final String HEADSET_BRIGHTNESS = "headsetBrightness";
     static final String KEEP_ON = "keepOn";
     static final String CF20 = "controllerAddress";
 
@@ -105,6 +108,15 @@ public final class MirrorApp extends Application {
 
     static int compensationPixels(SharedPreferences options) {
         return Optics.clampCompensation(options.getInt(COMPENSATION_PX, DEFAULT_COMPENSATION_PX));
+    }
+
+    static int nasalKeystone(SharedPreferences options, String key) {
+        return Optics.clampKeystone(options.getInt(key, 0));
+    }
+
+    static int headsetBrightness(SharedPreferences options) {
+        int saved = options.getInt(HEADSET_BRIGHTNESS, -1);
+        return saved >= 0 && saved <= Headset.BRIGHTNESS_MAX ? saved : -1;
     }
 
     @Override public void onCreate() {

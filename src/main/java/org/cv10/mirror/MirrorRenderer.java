@@ -15,12 +15,16 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.function.Consumer;
 
 final class MirrorRenderer {
     private static final String TAG = "Cv10MirrorRender";
     private static final int STRIDE = 8 * Float.BYTES;
+    private static final long NANOS_PER_MS = 1_000_000L;
+    private static final long SAMPLE_NANOS = 5_000_000_000L;
     private static final float TANGENT_SPAN = (float) Optics.TANGENT_SPAN;
     private static final String VERTEX = """
         attribute vec2 panel, r, g, b;
@@ -74,6 +78,14 @@ final class MirrorRenderer {
             return star * (1.0 - label.a) + label.rgb;
         }
 
+        vec3 checkerboard(vec2 uv) {
+            vec2 tiles = uv * vec2(12.0, 8.0);
+            vec2 edge = min(tiles, vec2(12.0, 8.0) - tiles);
+            float frame = 1.0 - smoothstep(0.05, 0.10, min(edge.x, edge.y));
+            float square = mod(floor(tiles.x) + floor(tiles.y), 2.0);
+            return vec3(mix(0.12, 0.91, max(frame, square)));
+        }
+
         vec3 ambientColor(vec2 uv, vec2 rim, vec2 distance) {
             float horizontalSide = uv.x < 0.0 ? 0.625 : 0.875;
             float verticalSide = uv.y < 0.0 ? 0.125 : 0.375;
@@ -85,9 +97,16 @@ final class MirrorRenderer {
             } else {
                 vec3 side = texture2D(ambientPalette, vec2(rim.y, horizontalSide)).rgb;
                 vec3 topOrBottom = texture2D(ambientPalette, vec2(rim.x, verticalSide)).rgb;
-                color = mix(side, topOrBottom, distance.y / (distance.x + distance.y));
+                float blend = smoothstep(0.0, 1.0, distance.y / (distance.x + distance.y));
+                color = mix(side, topOrBottom, blend);
             }
-            return color * (1.0 - smoothstep(0.0, 1.0, max(distance.x, distance.y)));
+            // Independent edge fades keep the slope smooth across the corner diagonal.
+            vec2 fade = 1.0 - smoothstep(vec2(0.0), vec2(1.0), distance);
+            return color * (fade.x * fade.y);
+        }
+
+        vec3 cursorTint() {
+            return cursorEffects.x > 0.5 ? vec3(1.0, 0.18, 0.18) : vec3(1.0, 0.94, 0.45);
         }
 
         vec3 paint(vec3 ray) {
@@ -132,6 +151,7 @@ final class MirrorRenderer {
             bool outside = any(greaterThan(beyond, vec2(0.0)));
             if (outside && ambientMargin.x == 0.0) return vec3(0.0);
             if (calibrationPattern == 2) return ipdChart(uv);
+            if (calibrationPattern == 3) return checkerboard(uv);
             if (calibrationPattern == 1) {
                 vec2 grid = abs(fract(uv * vec2(12.0, 8.0) + 0.5) - 0.5);
                 float line = 1.0 - smoothstep(0.012, 0.028, min(grid.x, grid.y));
@@ -146,11 +166,13 @@ final class MirrorRenderer {
                     : mix(testEye < 0.5 ? vec3(0.02, 0.15, 0.48) : vec3(0.48, 0.15, 0.02), vec3(0.86), line);
             }
             // The cursor and tap coordinates share the captured image's UVs in both modes.
-            vec2 d = (uv - cursor) * size;
-            float distanceToCursor = length(d);
-            vec3 tint = cursorEffects.x > 0.5 ? vec3(1.0, 0.18, 0.18) : vec3(1.0, 0.94, 0.45);
-            if (cursorVisible > 0.5 && distanceToCursor < 0.0085) {
-                return distanceToCursor < 0.0055 ? tint : vec3(0.06);
+            float cursorDistanceSquared = 1.0;
+            if (cursorVisible > 0.5) {
+                vec2 d = (uv - cursor) * size;
+                cursorDistanceSquared = dot(d, d);
+                if (cursorDistanceSquared < 0.0085 * 0.0085) {
+                    return cursorDistanceSquared < 0.0055 * 0.0055 ? cursorTint() : vec3(0.06);
+                }
             }
             vec3 picture;
             if (outside) {
@@ -160,9 +182,9 @@ final class MirrorRenderer {
                 vec2 st = (textureTransform * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
                 picture = texture2D(phone, st).rgb;
             }
-            if (cursorVisible > 0.5 && cursorEffects.y > 0.5) {
-                float halo = 0.70 * (1.0 - smoothstep(0.0085, 0.028, distanceToCursor));
-                return mix(picture, tint, halo);
+            if (cursorEffects.y > 0.5 && cursorDistanceSquared < 0.028 * 0.028) {
+                float halo = 0.70 * (1.0 - smoothstep(0.0085, 0.028, sqrt(cursorDistanceSquared)));
+                return mix(picture, cursorTint(), halo);
             }
             return picture;
         }
@@ -181,6 +203,8 @@ final class MirrorRenderer {
     private final AmbientPalette ambientPalette = new AmbientPalette();
     private final float[] eyeOffsets = new float[2];
     private final int[] mesh = new int[2];
+    private final FloatBuffer meshScratch = ByteBuffer.allocateDirect(Optics.VERTICES * STRIDE)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final float[] transform = new float[16];
     private final float[] eyeToAnchorMatrix = new float[9];
     private final Runnable tick = this::drawSafely;
@@ -199,8 +223,10 @@ final class MirrorRenderer {
     private AmbientOptions ambientOptions = AmbientOptions.DEFAULT;
     private MirrorApp.HeadMode headMode = MirrorApp.HeadMode.FIXED;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
-    private float cursorX, cursorY, rate = 90;
+    private float cursorX, cursorY;
     private int compensationPixels;
+    private int nasalTop, nasalBottom;
+    private boolean meshDirty = true;
     private int portraitSize = MirrorApp.DEFAULT_PORTRAIT_SIZE, landscapeSize = MirrorApp.DEFAULT_LANDSCAPE_SIZE;
     private int portraitHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
     private int landscapeHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
@@ -208,7 +234,8 @@ final class MirrorRenderer {
     private float halfEyeSeparation;
     private ScreenProjection screen;
     private ScreenProjection.Margin ambientMargin;
-    private long lastDrawMs, intervalStartMs, draws, latchedFrames;
+    private long framePeriodNanos, nextDrawNanos, sampleStartNanos;
+    private long draws, latchedFrames, renderNanos, swapNanos, overBudget;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
     private record CaptureAim(int generation, ControllerAim.Frame frame) {}
@@ -257,16 +284,16 @@ final class MirrorRenderer {
                     EGL14.eglDestroySurface(egl, window);
                     window = EGL14.EGL_NO_SURFACE;
                 }
+                resetCadence(hz);
                 if (surface != null && surface.isValid()) {
                     window = EGL14.eglCreateWindowSurface(egl, config, surface, new int[]{EGL14.EGL_NONE}, 0);
                     require(window != EGL14.EGL_NO_SURFACE, "外屏 EGL 表面创建失败");
                     outputWidth = width;
                     outputHeight = height;
-                    rate = hz > 1 ? hz : 90;
                     current(window);
                     EGL14.eglSwapInterval(egl, 1);
-                    requestDraw();
                 }
+                if (window != EGL14.EGL_NO_SURFACE || dirty) requestDraw();
             } catch (RuntimeException error) {
                 fail(error);
             }
@@ -275,7 +302,7 @@ final class MirrorRenderer {
 
     void options(MirrorApp.HeadMode headMode, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
                  int portraitHeightOffset, int landscapeHeightOffset, int surroundAngle, int distanceMeters,
-                 AmbientOptions ambientOptions, int returnSpeed, int returnDelayMs) {
+                 AmbientOptions ambientOptions, int returnSpeed, int returnDelayMs, int nasalTop, int nasalBottom) {
         work.post(() -> {
             if (this.headMode != headMode || this.calibration != calibration) stabilizer.recenter();
             if (this.calibration != calibration || this.portraitSize != portraitSize
@@ -284,6 +311,11 @@ final class MirrorRenderer {
             }
             this.headMode = headMode;
             this.calibration = calibration;
+            if (this.nasalTop != nasalTop || this.nasalBottom != nasalBottom) {
+                this.nasalTop = nasalTop;
+                this.nasalBottom = nasalBottom;
+                meshDirty = true;
+            }
             compensationPixels = Optics.clampCompensation(pixels);
             for (int eye = 0; eye < eyeOffsets.length; eye++) {
                 eyeOffsets[eye] = Optics.compensationOffset(compensationPixels, eye);
@@ -310,8 +342,7 @@ final class MirrorRenderer {
 
     void outputRate(float hz) {
         work.post(() -> {
-            rate = hz > 1 ? hz : 90;
-            work.removeCallbacks(tick);
+            resetCadence(hz);
             requestDraw();
         });
     }
@@ -372,12 +403,16 @@ final class MirrorRenderer {
         GLES20.glUniform1i(uniform("ambientPalette"), AmbientPalette.TEXTURE_UNIT);
 
         GLES20.glGenBuffers(2, mesh, 0);
+    }
+
+    private void uploadMesh() {
         for (int eye = 0; eye < mesh.length; eye++) {
-            FloatBuffer vertices = Optics.mesh(eye);
+            Optics.fillMesh(meshScratch, eye, nasalTop, nasalBottom);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh[eye]);
-            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vertices.remaining() * Float.BYTES, vertices, GLES20.GL_STATIC_DRAW);
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, meshScratch.remaining() * Float.BYTES,
+                    meshScratch, GLES20.GL_STATIC_DRAW);
         }
-        intervalStartMs = SystemClock.uptimeMillis();
+        meshDirty = false;
     }
 
     private void createCapture() {
@@ -438,10 +473,20 @@ final class MirrorRenderer {
         return name;
     }
 
+    private void resetCadence(float hz) {
+        work.removeCallbacks(tick);
+        work.removeCallbacks(ambientTick);
+        framePeriodNanos = Math.round(1_000_000_000.0 / (hz > 1 ? hz : 90));
+        nextDrawNanos = 0;
+        sampleStartNanos = System.nanoTime();
+        draws = latchedFrames = renderNanos = swapNanos = overBudget = 0;
+        submitHz = -1;
+    }
+
     private void requestDraw() {
         if (!failed && !work.hasCallbacks(tick)) {
-            long next = lastDrawMs + Math.max(1, Math.round(1000f / rate));
-            work.postAtTime(tick, next);
+            long delayMs = Math.max(0, (nextDrawNanos - System.nanoTime()) / NANOS_PER_MS);
+            work.postAtTime(tick, SystemClock.uptimeMillis() + delayMs);
         }
     }
 
@@ -455,6 +500,7 @@ final class MirrorRenderer {
 
     private void draw() {
         if (window == EGL14.EGL_NO_SURFACE && !dirty) return;
+        long startNanos = System.nanoTime();
         current(window == EGL14.EGL_NO_SURFACE ? pbuffer : window);
         boolean newFrame = dirty;
         if (dirty) {
@@ -465,16 +511,18 @@ final class MirrorRenderer {
             latchedFrames++;
         }
         if (window == EGL14.EGL_NO_SURFACE) return;
+        // Keep the next frame on the same cadence after a late dispatch. Rebase after a whole idle period.
+        if (nextDrawNanos == 0 || startNanos - nextDrawNanos >= framePeriodNanos) nextDrawNanos = startNanos;
+        nextDrawNanos += framePeriodNanos;
         boolean test = calibration != CalibrationPattern.NONE;
         if (!latched && !test) {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             require(EGL14.eglSwapBuffers(egl, window), "外屏提交失败");
             return;
         }
-        lastDrawMs = SystemClock.uptimeMillis();
         boolean ambient = ambientOptions.enabled() && !test;
         boolean animateAmbient = false;
-        if (ambient) animateAmbient = ambientPalette.update(transform, lastDrawMs, newFrame, ambientOptions);
+        if (ambient) animateAmbient = ambientPalette.update(transform, SystemClock.uptimeMillis(), newFrame, ambientOptions);
         else ambientPalette.reset();
         GLES20.glUseProgram(program);
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
@@ -483,6 +531,7 @@ final class MirrorRenderer {
             screen = switch (calibration) {
                 case EYE_GRID -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.55f, 0);
                 case SIEMENS_STAR -> ScreenProjection.fit(0.72f, 1f, 0);
+                case CHECKERBOARD -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.5f, 0);
                 case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
                         sourceWidth / (float) sourceHeight, surroundAngle);
             };
@@ -510,6 +559,7 @@ final class MirrorRenderer {
         GLES20.glUniform2f(cursorEffects, pointerAtEdge ? 1 : 0, pointerPressed ? 1 : 0);
         GLES20.glUniform1i(calibrationUniform, calibration.shaderValue);
         if (calibration == CalibrationPattern.SIEMENS_STAR) compensationReadout.update(compensationPixels);
+        if (meshDirty) uploadMesh();
         for (int eye = 0; eye < mesh.length; eye++) {
             GLES20.glUniform1f(eyeOffset, eyeOffsets[eye]);
             // The first matrix column rotates the horizontal eye separation into the anchor's frame.
@@ -524,17 +574,27 @@ final class MirrorRenderer {
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, Optics.VERTICES);
         }
+        long swapStartNanos = System.nanoTime();
         require(EGL14.eglSwapBuffers(egl, window), "外屏提交失败");
-        draws++;
-        if (lastDrawMs - intervalStartMs >= 5000) {
-            submitHz = 1000.0 * draws / (lastDrawMs - intervalStartMs);
-            Log.i(TAG, "submitted=" + draws + " captured=" + latchedFrames + " intervalMs=" + (lastDrawMs - intervalStartMs));
-            intervalStartMs = lastDrawMs;
-            draws = latchedFrames = 0;
-        }
+        recordSubmit(startNanos, swapStartNanos, System.nanoTime());
         work.removeCallbacks(ambientTick);
         if (worldFollow || (pointer && !test)) requestDraw();
         else if (animateAmbient) work.postAtTime(ambientTick, ambientPalette.nextUpdateMs());
+    }
+
+    private void recordSubmit(long startNanos, long swapStartNanos, long submittedNanos) {
+        draws++;
+        renderNanos += swapStartNanos - startNanos;
+        swapNanos += submittedNanos - swapStartNanos;
+        if (submittedNanos - startNanos > framePeriodNanos) overBudget++;
+        long elapsed = submittedNanos - sampleStartNanos;
+        if (elapsed < SAMPLE_NANOS) return;
+        submitHz = 1_000_000_000.0 * draws / elapsed;
+        Log.i(TAG, "submitted=" + draws + " captured=" + latchedFrames + " intervalMs=" + elapsed / NANOS_PER_MS
+                + " meanRenderUs=" + renderNanos / draws / 1000 + " meanSwapUs=" + swapNanos / draws / 1000
+                + " overBudget=" + overBudget);
+        sampleStartNanos = submittedNanos;
+        draws = latchedFrames = renderNanos = swapNanos = overBudget = 0;
     }
 
     private void current(EGLSurface surface) {

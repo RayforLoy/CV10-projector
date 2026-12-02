@@ -57,7 +57,7 @@ final class AmbientPalette {
             vec3 color = sum / 15.0;
             float peak = brightest(color);
             float mapped = parameters.z > 0.5 ? sqrt(max(0.0, peak - 1.0 / 255.0)) : peak;
-            float level = 0.36 * parameters.y * mapped;
+            float level = min(1.0, 0.36 * parameters.y * mapped);
             // Map brightness while retaining the sampled hue.
             gl_FragColor = vec4(color * (level / max(peak, 1.0 / 255.0)), blend);
         }
