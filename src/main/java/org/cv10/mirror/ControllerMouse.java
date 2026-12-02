@@ -119,6 +119,15 @@ final class ControllerMouse implements Cv10ControllerLink.Listener, AutoCloseabl
             return;
         }
         MouseAccessibility output = MouseAccessibility.connected;
+        boolean outside = aim.hasExtension() && aim.pastEdge();
+        if (outside && !padActive) {
+            if (trigger.dragging() && output != null) output.endDrag();
+            trigger.reset();
+            suppressPad = lastPadTouched;
+            show(pointing);
+            publishCursor(report.isPressed(Cv10ControllerReport.TRIGGER | Cv10ControllerReport.CONFIRM));
+            return;
+        }
         if (lastPadTouched && !suppressPad) {
             if (!padActive) show(pointing);
             dragPad(output, report, sample.arrivalNs);

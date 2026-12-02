@@ -29,6 +29,7 @@ public final class OpticsCheck {
         triggerDragUsesConfiguredAngle();
         controllerAim();
         controllerAimAcrossLayouts();
+        controllerAimInAmbientLight();
         floatingStaysUntilRecentered();
         check(close(Optics.screenExtent(0), 0.4) && close(Optics.screenExtent(86), 0.86)
                 && close(Optics.screenExtent(110), 1.0), "screen size bounds and default");
@@ -296,7 +297,7 @@ public final class OpticsCheck {
         double angle = Math.toRadians(5);
         for (float aspect : new float[]{0.4f, 1f, 2.5f}) {
             ScreenProjection flat = ScreenProjection.fit(0.86f, aspect, 0);
-            ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0f, null, zero);
+            ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0f, null, zero, ScreenProjection.Point.ZERO);
             ControllerAim aim = new ControllerAim();
             aim.update(plane, zero);
             ScreenProjection.Point x = aim.update(plane, Orientation.fromYawPitch(-angle, 0));
@@ -307,7 +308,7 @@ public final class OpticsCheck {
             for (int curvature : new int[]{0, 1, 26, 90}) {
                 ScreenProjection screen = ScreenProjection.fit(0.65f, aspect, curvature);
                 for (float offset : new float[]{-0.3f, 0, 0.3f}) {
-                    ControllerAim.Frame frame = new ControllerAim.Frame(screen, offset, null, zero);
+                    ControllerAim.Frame frame = new ControllerAim.Frame(screen, offset, null, zero, ScreenProjection.Point.ZERO);
                     aim.reset();
                     aim.update(frame, screen.aimAt(new ScreenProjection.Point(0.5, 0.5), offset));
                     for (ScreenProjection.Point point : new ScreenProjection.Point[]{
@@ -321,7 +322,7 @@ public final class OpticsCheck {
         }
 
         ScreenProjection flat = ScreenProjection.fit(0.8f, 1, 0);
-        ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0, zero, zero);
+        ControllerAim.Frame plane = new ControllerAim.Frame(flat, 0, zero, zero, ScreenProjection.Point.ZERO);
         ControllerAim aim = new ControllerAim();
         aim.update(plane, zero);
         Orientation outside = Orientation.towards(Optics.TANGENT_SPAN * 0.8, Optics.TANGENT_SPAN * 0.4);
@@ -339,7 +340,7 @@ public final class OpticsCheck {
         aim.reset();
         aim.update(plane, zero);
         Orientation head = Orientation.fromYawPitch(angle, 0);
-        ControllerAim.Frame anchored = new ControllerAim.Frame(flat, 0, head, head);
+        ControllerAim.Frame anchored = new ControllerAim.Frame(flat, 0, head, head, ScreenProjection.Point.ZERO);
         check(close(aim.update(anchored, zero).x(), 0.5), "head rotation does not move a stationary hand on an anchored screen");
     }
 
@@ -349,8 +350,8 @@ public final class OpticsCheck {
             ScreenProjection portrait = ScreenProjection.fit(0.42f, 0.45f, curvature);
             ScreenProjection landscape = ScreenProjection.fit(0.9f, 2.25f, curvature);
             float portraitOffset = -0.06f, landscapeOffset = 0.025f;
-            ControllerAim.Frame tall = new ControllerAim.Frame(portrait, portraitOffset, null, zero);
-            ControllerAim.Frame wide = new ControllerAim.Frame(landscape, landscapeOffset, null, zero);
+            ControllerAim.Frame tall = new ControllerAim.Frame(portrait, portraitOffset, null, zero, ScreenProjection.Point.ZERO);
+            ControllerAim.Frame wide = new ControllerAim.Frame(landscape, landscapeOffset, null, zero, ScreenProjection.Point.ZERO);
             ScreenProjection.Point center = new ScreenProjection.Point(0.5, 0.5);
             Orientation start = portrait.aimAt(center, portraitOffset);
             ControllerAim aim = new ControllerAim();
@@ -374,11 +375,51 @@ public final class OpticsCheck {
                     "out-of-bounds motion preserves the recalculated edge");
 
             Orientation trackedHead = Orientation.fromYawPitch(0.24, -0.10);
-            ControllerAim.Frame wideTracked = new ControllerAim.Frame(landscape, landscapeOffset, trackedHead, zero);
+            ControllerAim.Frame wideTracked = new ControllerAim.Frame(landscape, landscapeOffset, trackedHead, zero,
+                    ScreenProjection.Point.ZERO);
             ScreenProjection.Point tracked = aim.update(wideTracked, hand);
             check(close(tracked.x(), landscapePoint.x()) && close(tracked.y(), landscapePoint.y()),
                     "first IMU sample during layout change preserves the original aim");
             check(aim.update(wide, hand).equals(tracked), "a temporary headset IMU gap does not recalibrate aim");
+        }
+    }
+
+    private static void controllerAimInAmbientLight() {
+        Orientation zero = Orientation.IDENTITY;
+        for (float aspect : new float[]{0.44f, 2.25f}) {
+            for (int curvature : new int[]{0, 1, 26, 90}) {
+                ScreenProjection screen = ScreenProjection.fit(0.65f, aspect, curvature);
+                ScreenProjection.Point margin = screen.ambientMargin();
+                float yOffset = -0.08f;
+                ControllerAim.Frame on = new ControllerAim.Frame(screen, yOffset, null, zero, margin);
+                ControllerAim.Frame off = new ControllerAim.Frame(screen, yOffset, null, zero, ScreenProjection.Point.ZERO);
+                ControllerAim aim = new ControllerAim();
+                Orientation center = screen.aimAt(new ScreenProjection.Point(0.5, 0.5), yOffset);
+                aim.update(on, center);
+
+                Orientation top = screen.aimAt(new ScreenProjection.Point(0.5, -0.5 * margin.y()), yOffset);
+                check(close(aim.update(on, top).y(), -0.5 * margin.y()) && aim.pastEdge(),
+                        "aim moves into the upper band and marks it outside content");
+
+                double rightRim = screen.edgeX();
+                double beyondHalf = rightRim + 0.5 * margin.x() * screen.width();
+                double beyondThreeQuarter = rightRim + 0.75 * margin.x() * screen.width();
+                Orientation side = Orientation.towards(beyondHalf * Optics.TANGENT_SPAN, 0);
+                Orientation further = Orientation.towards(beyondThreeQuarter * Optics.TANGENT_SPAN, 0);
+                check(close(aim.update(on, side).x(), 1 + 0.5 * margin.x()) && aim.pastEdge(),
+                        "aim crosses onto the side band in the same tangent space");
+                check(close(aim.update(on, further).x(), 1 + 0.75 * margin.x()) && aim.pastEdge(),
+                        "cursor moves within the side band after leaving the screen");
+                ScreenProjection.Point rim = aim.update(on, Orientation.towards(3, 0));
+                check(close(rim.x(), 1 + margin.x()) && aim.pastEdge(), "far aim stops at the outer boundary");
+                check(aim.update(on, Orientation.towards(-3, -0.2)).equals(rim),
+                        "cursor stays at its exit until the ray returns to the extended screen");
+                check(close(aim.update(on, side).x(), 1 + 0.5 * margin.x()) && aim.pastEdge(),
+                        "return to the band unfreezes the cursor and keeps it outside content");
+                check(aim.update(on, center).inside() && !aim.pastEdge(), "return to the screen restores content aim");
+                check(close(aim.update(off, side).x(), 1) && aim.pastEdge(), "disabling ends movement at the screen edge");
+                check(close(aim.update(on, side).x(), 1 + 0.5 * margin.x()), "enabling updates the same aim ray");
+            }
         }
     }
 

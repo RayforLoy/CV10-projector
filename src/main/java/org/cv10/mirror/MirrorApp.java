@@ -32,6 +32,7 @@ public final class MirrorApp extends Application {
     static final String SHOW_TOUCHES = "showTouches";
     static final String SURROUND = "surround";
     static final String SURROUND_ANGLE = "surroundAngle";
+    static final String AMBIENT_LIGHT = "ambientLight";
     static final String COMPENSATION_PX = "horizontalCompensationPx";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";

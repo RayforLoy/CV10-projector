@@ -96,6 +96,7 @@ public final class MainActivity extends Activity {
 
         section("画面");
         addProjectionModes();
+        toggle("边缘色光", MirrorApp.AMBIENT_LIGHT, false);
         addScreenSize("竖屏画面大小", MirrorApp.PORTRAIT_SIZE);
         SeekBar portraitOffset = addHeightOffset("竖屏高度偏移", MirrorApp.PORTRAIT_HEIGHT_OFFSET);
         addScreenSize("横屏画面大小", MirrorApp.LANDSCAPE_SIZE);

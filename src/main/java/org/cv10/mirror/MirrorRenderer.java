@@ -43,9 +43,9 @@ final class MirrorRenderer {
         #extension GL_OES_EGL_image_external : require
         precision highp float;
         uniform samplerExternalOES phone;
-        uniform sampler2D compensationReadout;
+        uniform sampler2D compensationReadout, ambientPalette;
         uniform mat4 textureTransform;
-        uniform vec2 size, cursor;
+        uniform vec2 size, cursor, ambientMargin;
         uniform vec4 surround; // half angle, inverse radius, height, horizontal view limit
         uniform float tangentSpan;
         uniform float eyeOffset, screenYOffset;
@@ -73,34 +73,63 @@ final class MirrorRenderer {
             return star * (1.0 - label.a) + label.rgb;
         }
 
+        vec3 ambientColor(vec2 uv, vec2 rim) {
+            vec2 distance = abs(uv - rim) / ambientMargin;
+            float horizontalSide = uv.x < 0.0 ? 0.625 : 0.875;
+            float verticalSide = uv.y < 0.0 ? 0.125 : 0.375;
+            vec3 color;
+            if (distance.x == 0.0) {
+                color = texture2D(ambientPalette, vec2(rim.x, verticalSide)).rgb;
+            } else if (distance.y == 0.0) {
+                color = texture2D(ambientPalette, vec2(rim.y, horizontalSide)).rgb;
+            } else {
+                vec3 side = texture2D(ambientPalette, vec2(rim.y, horizontalSide)).rgb;
+                vec3 topOrBottom = texture2D(ambientPalette, vec2(rim.x, verticalSide)).rgb;
+                color = mix(side, topOrBottom, distance.y / (distance.x + distance.y));
+            }
+            return color * (0.20 * (1.0 - smoothstep(0.0, 1.0, max(distance.x, distance.y))));
+        }
+
         vec3 paint(vec3 ray) {
             if (ray.z <= 0.0001) return vec3(0.0);
             vec2 slope = ray.xy / ray.z - vec2(eyeOffset, 0.0);
             vec2 apex = eyeOrigin.xy + slope * (1.0 - eyeOrigin.z);
             vec2 uv;
             if (surround.x > 0.0) {
-                vec2 limit = vec2(surround.w, 0.5 * size.y);
                 float edgeDepth = surround.z / size.y;
-                limit.y += abs(screenYOffset) / edgeDepth;
-                limit += (abs(eyeOrigin.xy) + limit * abs(eyeOrigin.z)) / (edgeDepth - abs(eyeOrigin.z));
-                if (any(greaterThan(abs(slope), limit))) return vec3(0.0);
+                vec2 rimPlane = eyeOrigin.xy + slope * (edgeDepth - eyeOrigin.z);
+                float rimX = surround.w * edgeDepth;
+                if (ambientMargin.x > 0.0 && abs(rimPlane.x) > rimX) {
+                    // The side bands continue from the left or right rim at its depth.
+                    float excess = (abs(rimPlane.x) - rimX) / (edgeDepth * size.x);
+                    uv = vec2(0.5 + sign(rimPlane.x) * (0.5 + excess),
+                              0.5 + (rimPlane.y - screenYOffset) / surround.z);
+                } else {
+                    vec2 limit = vec2(surround.w, 0.5 * size.y * (1.0 + 2.0 * ambientMargin.y));
+                    limit.y += (abs(screenYOffset) + 0.03) / edgeDepth;
+                    limit += (abs(eyeOrigin.xy) + limit * abs(eyeOrigin.z)) / (edgeDepth - abs(eyeOrigin.z));
+                    if (any(greaterThan(abs(slope), limit))) return vec3(0.0);
 
-                // Solve for the depth relative to the plane at the apex. This root stays stable as the arc flattens.
-                float x = apex.x * tangentSpan;
-                float dx = slope.x * tangentSpan;
-                float q = surround.y;
-                float b = 1.0 + q * x * dx;
-                float c = q * x * x;
-                float discriminant = b * b - q * (1.0 + dx * dx) * c;
-                if (discriminant < 0.0) return vec3(0.0);
-                float depthFromApex = -c / (b + sqrt(discriminant));
-                float angle = atan(q * (x + dx * depthFromApex), 1.0 + q * depthFromApex);
-                float y = apex.y + slope.y * depthFromApex - screenYOffset;
-                uv = vec2(angle / (2.0 * surround.x), y / surround.z) + 0.5;
+                    // Solve for depth relative to the apex. This root stays stable as the arc flattens.
+                    float x = apex.x * tangentSpan;
+                    float dx = slope.x * tangentSpan;
+                    float q = surround.y;
+                    float b = 1.0 + q * x * dx;
+                    float c = q * x * x;
+                    float discriminant = b * b - q * (1.0 + dx * dx) * c;
+                    if (discriminant < 0.0) return vec3(0.0);
+                    float depthFromApex = -c / (b + sqrt(discriminant));
+                    float angle = atan(q * (x + dx * depthFromApex), 1.0 + q * depthFromApex);
+                    float y = apex.y + slope.y * depthFromApex - screenYOffset;
+                    uv = vec2(angle / (2.0 * surround.x), y / surround.z) + 0.5;
+                }
             } else {
                 uv = (apex - vec2(0.0, screenYOffset)) / size + 0.5;
             }
-            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+            vec2 rim = clamp(uv, 0.0, 1.0);
+            vec2 beyond = abs(uv - rim);
+            bool outside = any(greaterThan(beyond, vec2(0.0)));
+            if (outside && ambientMargin.x == 0.0) return vec3(0.0);
             if (calibrationPattern == 2) return ipdChart(uv);
             if (calibrationPattern == 1) {
                 vec2 grid = abs(fract(uv * vec2(12.0, 8.0) + 0.5) - 0.5);
@@ -122,8 +151,13 @@ final class MirrorRenderer {
             if (cursorVisible > 0.5 && distanceToCursor < 0.0085) {
                 return distanceToCursor < 0.0055 ? tint : vec3(0.06);
             }
-            vec2 st = (textureTransform * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
-            vec3 picture = texture2D(phone, st).rgb;
+            vec3 picture;
+            if (outside) {
+                picture = any(greaterThan(beyond, ambientMargin)) ? vec3(0.0) : ambientColor(uv, rim);
+            } else {
+                vec2 st = (textureTransform * vec4(uv.x, 1.0 - uv.y, 0.0, 1.0)).xy;
+                picture = texture2D(phone, st).rgb;
+            }
             if (cursorVisible > 0.5 && cursorEffects.y > 0.5) {
                 float halo = 0.70 * (1.0 - smoothstep(0.0085, 0.028, distanceToCursor));
                 return mix(picture, tint, halo);
@@ -142,11 +176,13 @@ final class MirrorRenderer {
     private final Consumer<String> errors;
     private final Stabilizer stabilizer = new Stabilizer();
     private final CompensationReadout compensationReadout = new CompensationReadout();
+    private final AmbientPalette ambientPalette = new AmbientPalette();
     private final float[] eyeOffsets = new float[2];
     private final int[] mesh = new int[2];
     private final float[] transform = new float[16];
     private final float[] eyeToAnchorMatrix = new float[9];
     private final Runnable tick = this::drawSafely;
+    private final Runnable ambientTick = this::requestDraw;
     private EGLDisplay egl = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
     private EGLSurface pbuffer = EGL14.EGL_NO_SURFACE;
@@ -155,9 +191,9 @@ final class MirrorRenderer {
     private SurfaceTexture texture;
     private Surface capture;
     private int textureId, program, sourceWidth = 1, sourceHeight = 1;
-    private int fit, surround, eyeOffset, eyeOrigin, eyeToAnchor, screenYOffset;
+    private int fit, surround, eyeOffset, eyeOrigin, eyeToAnchor, screenYOffset, ambientMarginUniform;
     private int cursor, cursorVisible, cursorEffects, testEye, textureTransform, calibrationUniform;
-    private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed;
+    private boolean dirty, latched, pointer, pointerAtEdge, pointerPressed, failed, ambientLight;
     private MirrorApp.HeadMode headMode = MirrorApp.HeadMode.FIXED;
     private CalibrationPattern calibration = CalibrationPattern.NONE;
     private float cursorX, cursorY, rate = 90;
@@ -168,6 +204,7 @@ final class MirrorRenderer {
     private int surroundAngle;
     private float halfEyeSeparation;
     private ScreenProjection screen;
+    private ScreenProjection.Point ambientMargin;
     private long lastDrawMs, intervalStartMs, draws, latchedFrames;
     private int outputWidth, outputHeight;
     private volatile Stabilizer.Pose pose;
@@ -235,7 +272,7 @@ final class MirrorRenderer {
 
     void options(MirrorApp.HeadMode headMode, CalibrationPattern calibration, int pixels, int portraitSize, int landscapeSize,
                  int portraitHeightOffset, int landscapeHeightOffset, int surroundAngle, int distanceMeters,
-                 int returnSpeed, int returnDelayMs) {
+                 boolean ambientLight, int returnSpeed, int returnDelayMs) {
         work.post(() -> {
             if (this.headMode != headMode || this.calibration != calibration) stabilizer.recenter();
             if (this.calibration != calibration || this.portraitSize != portraitSize
@@ -253,6 +290,7 @@ final class MirrorRenderer {
             this.portraitHeightOffset = portraitHeightOffset;
             this.landscapeHeightOffset = landscapeHeightOffset;
             this.surroundAngle = surroundAngle;
+            this.ambientLight = ambientLight;
             halfEyeSeparation = ScreenProjection.halfEyeSeparation(distanceMeters);
             stabilizer.setReturnSpeed(returnSpeed);
             stabilizer.setReturnDelay(returnDelayMs);
@@ -304,19 +342,7 @@ final class MirrorRenderer {
                 new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
         current(pbuffer);
 
-        int vertex = shader(GLES20.GL_VERTEX_SHADER, VERTEX);
-        int fragment = shader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT);
-        program = GLES20.glCreateProgram();
-        GLES20.glAttachShader(program, vertex);
-        GLES20.glAttachShader(program, fragment);
-        String[] attributesByIndex = {"panel", "r", "g", "b"};
-        for (int i = 0; i < attributesByIndex.length; i++) GLES20.glBindAttribLocation(program, i, attributesByIndex[i]);
-        GLES20.glLinkProgram(program);
-        int[] linked = new int[1];
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
-        require(linked[0] == GLES20.GL_TRUE, "光学校正程序链接失败 " + GLES20.glGetProgramInfoLog(program));
-        GLES20.glDeleteShader(vertex);
-        GLES20.glDeleteShader(fragment);
+        program = linkProgram(VERTEX, FRAGMENT, "panel", "r", "g", "b");
         GLES20.glUseProgram(program);
         fit = uniform("size");
         surround = uniform("surround");
@@ -331,7 +357,9 @@ final class MirrorRenderer {
         testEye = uniform("testEye");
         calibrationUniform = uniform("calibrationPattern");
         textureTransform = uniform("textureTransform");
+        ambientMarginUniform = uniform("ambientMargin");
         GLES20.glUniform1i(uniform("compensationReadout"), CompensationReadout.TEXTURE_UNIT);
+        GLES20.glUniform1i(uniform("ambientPalette"), AmbientPalette.TEXTURE_UNIT);
 
         GLES20.glGenBuffers(2, mesh, 0);
         for (int eye = 0; eye < mesh.length; eye++) {
@@ -369,9 +397,26 @@ final class MirrorRenderer {
         texture = null;
         textureId = 0;
         dirty = latched = false;
+        ambientPalette.reset();
     }
 
     private int uniform(String name) { return GLES20.glGetUniformLocation(program, name); }
+
+    static int linkProgram(String vertexSource, String fragmentSource, String... attributeNames) {
+        int vertex = shader(GLES20.GL_VERTEX_SHADER, vertexSource);
+        int fragment = shader(GLES20.GL_FRAGMENT_SHADER, fragmentSource);
+        int linkedProgram = GLES20.glCreateProgram();
+        GLES20.glAttachShader(linkedProgram, vertex);
+        GLES20.glAttachShader(linkedProgram, fragment);
+        for (int i = 0; i < attributeNames.length; i++) GLES20.glBindAttribLocation(linkedProgram, i, attributeNames[i]);
+        GLES20.glLinkProgram(linkedProgram);
+        int[] linked = new int[1];
+        GLES20.glGetProgramiv(linkedProgram, GLES20.GL_LINK_STATUS, linked, 0);
+        GLES20.glDeleteShader(vertex);
+        GLES20.glDeleteShader(fragment);
+        require(linked[0] == GLES20.GL_TRUE, "渲染程序链接失败 " + GLES20.glGetProgramInfoLog(linkedProgram));
+        return linkedProgram;
+    }
 
     private static int shader(int kind, String source) {
         int name = GLES20.glCreateShader(kind);
@@ -379,7 +424,7 @@ final class MirrorRenderer {
         GLES20.glCompileShader(name);
         int[] compiled = new int[1];
         GLES20.glGetShaderiv(name, GLES20.GL_COMPILE_STATUS, compiled, 0);
-        require(compiled[0] == GLES20.GL_TRUE, "光学校正着色器编译失败 " + GLES20.glGetShaderInfoLog(name));
+        require(compiled[0] == GLES20.GL_TRUE, "着色器编译失败 " + GLES20.glGetShaderInfoLog(name));
         return name;
     }
 
@@ -401,6 +446,7 @@ final class MirrorRenderer {
     private void draw() {
         if (window == EGL14.EGL_NO_SURFACE && !dirty) return;
         current(window == EGL14.EGL_NO_SURFACE ? pbuffer : window);
+        boolean newFrame = dirty;
         if (dirty) {
             dirty = false;
             texture.updateTexImage();
@@ -416,6 +462,10 @@ final class MirrorRenderer {
             return;
         }
         lastDrawMs = SystemClock.uptimeMillis();
+        boolean animateAmbient = false;
+        if (ambientLight && !test) animateAmbient = ambientPalette.update(transform, lastDrawMs, newFrame);
+        else ambientPalette.reset();
+        GLES20.glUseProgram(program);
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
         GLES20.glUniformMatrix4fv(textureTransform, 1, false, transform, 0);
         if (screen == null) {
@@ -425,7 +475,10 @@ final class MirrorRenderer {
                 case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
                         sourceWidth / (float) sourceHeight, surroundAngle);
             };
+            ambientMargin = screen.ambientMargin();
         }
+        ScreenProjection.Point margin = ambientLight && !test ? ambientMargin : ScreenProjection.Point.ZERO;
+        GLES20.glUniform2f(ambientMarginUniform, (float) margin.x(), (float) margin.y());
         float yOffset = test ? 0 : ScreenProjection.verticalOffset(
                 portraitHeightOffset, landscapeHeightOffset, sourceWidth, sourceHeight);
         GLES20.glUniform1f(screenYOffset, yOffset);
@@ -437,7 +490,7 @@ final class MirrorRenderer {
         Orientation warp = worldFollow ? stabilizer.sample(latest, now, headMode == MirrorApp.HeadMode.FOLLOW)
                 : Orientation.IDENTITY;
         aimFrame = test ? null : new CaptureAim(captureGeneration,
-                new ControllerAim.Frame(screen, yOffset, Stabilizer.tracked(latest, now), warp));
+                new ControllerAim.Frame(screen, yOffset, Stabilizer.tracked(latest, now), warp, margin));
         warp.writeMatrix(eyeToAnchorMatrix);
         GLES20.glUniformMatrix3fv(eyeToAnchor, 1, false, eyeToAnchorMatrix, 0);
         GLES20.glUniform2f(cursor, cursorX, cursorY);
@@ -467,7 +520,9 @@ final class MirrorRenderer {
             intervalStartMs = lastDrawMs;
             draws = latchedFrames = 0;
         }
+        work.removeCallbacks(ambientTick);
         if (worldFollow || (pointer && !test)) requestDraw();
+        else if (animateAmbient) work.postAtTime(ambientTick, ambientPalette.nextUpdateMs());
     }
 
     private void current(EGLSurface surface) {

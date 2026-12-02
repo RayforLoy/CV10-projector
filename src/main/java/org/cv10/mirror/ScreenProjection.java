@@ -4,13 +4,25 @@ package org.cv10.mirror;
 /** Fits a plane or a horizontal cylinder to the same view bounds. */
 record ScreenProjection(float width, float height, float halfAngle, float inverseRadius,
                         float curvedHeight, float edgeX) {
-    record Point(double x, double y) {
-        boolean inside() { return x >= 0 && x <= 1 && y >= 0 && y <= 1; }
+    private static final double AMBIENT_TANGENT = Math.tan(Math.toRadians(10)) / Optics.TANGENT_SPAN;
 
-        Point bounded() {
-            return new Point(Orientation.clamp(x, 0, 1), Orientation.clamp(y, 0, 1));
+    record Point(double x, double y) {
+        static final Point ZERO = new Point(0, 0);
+
+        boolean inside() { return inside(ZERO); }
+        Point bounded() { return bounded(ZERO); }
+
+        boolean inside(Point margin) {
+            return x >= -margin.x && x <= 1 + margin.x && y >= -margin.y && y <= 1 + margin.y;
+        }
+
+        Point bounded(Point margin) {
+            return new Point(Orientation.clamp(x, -margin.x, 1 + margin.x),
+                    Orientation.clamp(y, -margin.y, 1 + margin.y));
         }
     }
+
+    Point ambientMargin() { return new Point(AMBIENT_TANGENT / width, AMBIENT_TANGENT / height); }
 
     // Same y-down tangent space and horizontal cylinder as the two eye shaders.
     Point projectAim(double slopeX, double slopeY, float yOffset) {

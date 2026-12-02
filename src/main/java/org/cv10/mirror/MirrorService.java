@@ -59,7 +59,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
                     MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND, MirrorApp.SURROUND_ANGLE,
-                    MirrorApp.COMPENSATION_PX -> applyPictureOptions();
+                    MirrorApp.AMBIENT_LIGHT, MirrorApp.COMPENSATION_PX -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
             case MirrorApp.CF20_PAD_SPEED, MirrorApp.CF20_TRIGGER_ANGLE_TENTHS -> applyMouseOptions();
             default -> applyOptions();
@@ -368,6 +368,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                 MirrorApp.heightOffset(options, MirrorApp.PORTRAIT_HEIGHT_OFFSET),
                 MirrorApp.heightOffset(options, MirrorApp.LANDSCAPE_HEIGHT_OFFSET),
                 angle, options.getInt(MirrorApp.VIEW_DISTANCE, 0),
+                options.getBoolean(MirrorApp.AMBIENT_LIGHT, false),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS));
         if (headset != null) headset.setTracking(tracksHead());
