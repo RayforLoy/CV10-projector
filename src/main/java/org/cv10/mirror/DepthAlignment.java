@@ -33,6 +33,7 @@ final class DepthAlignment {
             vec2 origin = floor(pos);
             float weightSum = 0.;
             float weightedDepth = 0.;
+            float validWeight = 0.;
             for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
                 vec2 cell = clamp(origin + vec2(float(x),float(y)), vec2(0.), guideSize-1.);
                 vec4 sampleValue = texture2D(guide, (cell+.5)/guideSize);
@@ -41,62 +42,95 @@ final class DepthAlignment {
                 // Gaussian sigmas are 1.5 guide texels and 0.25 in RGB.
                 float weight = exp(-dot(distance,distance)/4.5 - 8.*dot(colour,colour));
                 weightSum += weight;
-                weightedDepth += weight * sampleValue.a;
+                validWeight += weight * step(.5/255.,sampleValue.a);
+                weightedDepth += weight * max(0., (255.*sampleValue.a-1.)/254.);
             }
-            gl_FragColor = vec4(weightedDepth / max(weightSum, 1.e-16));
+            gl_FragColor = vec4(vec2(weightedDepth,validWeight) / max(weightSum,1.e-16), 0., 1.);
         }
         """;
     private static final String WARP = """
         precision highp float;
         varying vec2 uv;
         uniform sampler2D alignedDepth, sceneMatch;
-        uniform float width, eyeShift;
+        uniform float width;
+        uniform vec3 shape;   // unit-depth arc length (plane width for flat), total angle, y offset / height
+        uniform vec4 relief;  // screen inverse metres, half IPD in metres, relative depth at screen, inverse span
+        uniform float maxRelief;
 
-        float depthAt(float stepX) {
-            float d = texture2D(alignedDepth, uv + vec2(stepX/width, 0.)).r;
-            return clamp((255.*d-128.)/127., -1., 1.);
+        float changeAt(vec2 source, float match, float border) {
+            vec2 packedDepth = texture2D(alignedDepth,source).rg;
+            float confidence = packedDepth.g;
+            if (confidence < .002) return 0.;
+            float change = clamp((packedDepth.r/confidence-relief.z)*relief.w, -relief.x, maxRelief);
+            // Bring clipped foreground back to the stereo window over one predicted eye excursion.
+            if (change > 0.) change *= smoothstep(0.,border,min(source.x,1.-source.x));
+            return change*confidence*match;
         }
 
         float nearestSurface(float best, float from, float to, float prevError, float error) {
             float span = error-prevError;
             if (prevError * error > 0. || abs(span) < .00001) return best;
-            // Inside a newly exposed gap the background extends to the foreground silhouette.
             if (prevError < -.5 && error > .5 && span > 2.) return max(best, min(from,to));
             return max(best, mix(from, to, clamp(-prevError/span, 0., 1.)));
         }
 
+        float sinc(float x) { return abs(x) < .001 ? 1.-x*x/6. : sin(x)/x; }
+
         void main() {
             float match = texture2D(sceneMatch, vec2(.5)).r;
-            float amplitude = width * eyeShift * match;
-            if (amplitude <= 0.) { gl_FragColor = vec4(128./255.); return; }
-            float radius = ceil(amplitude) + 1.;
-            float stepX = -radius;
-            float prev = depthAt(stepX);
-            vec2 direction = vec2(amplitude,-amplitude);
-            vec2 prevError = vec2(stepX) + direction*prev;
-            vec2 best = vec2(-2.);
-            // The input is capped at 1920 px, the grid at 480, and each eye shifts at most 1%.
-            for (int sampleIndex = 0; sampleIndex < 12; sampleIndex++) {
-                if (stepX >= radius) break;
-                stepX += 1.;
-                float d = depthAt(stepX);
-                vec2 error = vec2(stepX) + direction*d;
-                best.x = nearestSurface(best.x, prev, d, prevError.x, error.x);
-                best.y = nearestSurface(best.y, prev, d, prevError.y, error.y);
-                prevError = error;
+            float extent = max(min(relief.z*relief.w, relief.x), min((1.-relief.z)*relief.w,maxRelief))*match;
+            if (extent <= 0.) { gl_FragColor=vec4(128./255.); return; }
+
+            // At the base-screen hit, x - slope*z is eyeX / screenDistance for each reference eye.
+            float u = uv.x-.5;
+            float theta = u*shape.y;
+            float x0 = shape.x*u*sinc(theta);
+            float z0 = 1.-x0*tan(theta*.5);
+            vec2 eye = vec2(-relief.y,relief.y);
+            vec2 slope = (vec2(x0)-eye*relief.x)/z0;
+            float scale = width/shape.x;
+            float excursion = extent*relief.y/shape.x * (shape.y > 0. ? 1.8 : 1.);
+            float border = max(1./width,excursion);
+            float radius = min(32., ceil(width*excursion)+2.);
+
+            // Walk neighbouring source columns on the real cylinder. Both eyes share the same
+            // candidate row because their reference baseline is horizontal. Height follows actual z.
+            float angleStep = shape.y/width;
+            float t = -radius;
+            float halfStep = .5*t*angleStep;
+            vec2 delta = shape.x*(t/width)*sinc(halfStep)*vec2(cos(theta+halfStep),-sin(theta+halfStep));
+            float ySlope = (uv.y-.5+shape.z)/z0;
+            float prev = changeAt(uv+vec2(t/width,ySlope*delta.y),match,border);
+            vec2 prevError = scale*(vec2(delta.x)-slope*delta.y-eye*prev);
+            vec2 best = vec2(-1.);
+            float mid = theta+(t+.5)*angleStep;
+            vec2 tangent = vec2(cos(mid),sin(mid));
+            vec2 rotation = vec2(cos(angleStep),sin(angleStep));
+            float chord = shape.x/width*sinc(.5*angleStep);
+            for (int i=0; i<64; i++) {
+                if (t >= radius) break;
+                t += 1.;
+                delta += chord*vec2(tangent.x,-tangent.y);
+                tangent = vec2(tangent.x*rotation.x-tangent.y*rotation.y,
+                               tangent.y*rotation.x+tangent.x*rotation.y);
+                float d = changeAt(uv+vec2(t/width,ySlope*delta.y),match,border);
+                vec2 error = scale*(vec2(delta.x)-slope*delta.y-eye*d);
+                best.x = nearestSurface(best.x,prev,d,prevError.x,error.x);
+                best.y = nearestSurface(best.y,prev,d,prevError.y,error.y);
                 prev = d;
+                prevError = error;
             }
-            float fallback = depthAt(0.);
-            if (best.x < -1.) best.x = fallback;
-            if (best.y < -1.) best.y = fallback;
-            vec2 field = (128. + 127.*match*best)/255.;
-            gl_FragColor = vec4(field.x, 0., 0., field.y);
+            float fallback = changeAt(uv,match,border);
+            if (best.x < -maxRelief) best.x = fallback;
+            if (best.y < -maxRelief) best.y = fallback;
+            vec2 field = (128.+(127./maxRelief)*best)/255.;
+            gl_FragColor = vec4(field.x,0.,0.,field.y);
         }
         """;
 
     private final int width, height;
     private final int[] textures = new int[3], targets = new int[2];
-    private int alignProgram, warpProgram, transform, eyeShift;
+    private int alignProgram, warpProgram, transform, warpShape, warpRelief;
 
     DepthAlignment(int sourceWidth, int sourceHeight) {
         width = Math.max(1, (sourceWidth+3)/4);
@@ -123,13 +157,15 @@ final class DepthAlignment {
         GLES20.glUniform1i(GLES20.glGetUniformLocation(warpProgram,"alignedDepth"), DEPTH_UNIT);
         GLES20.glUniform1i(GLES20.glGetUniformLocation(warpProgram,"sceneMatch"), DepthSceneGate.UNIT);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(warpProgram,"width"), width);
-        eyeShift = GLES20.glGetUniformLocation(warpProgram,"eyeShift");
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(warpProgram,"maxRelief"), StereoGeometry.MAX_RELIEF);
+        warpShape = GLES20.glGetUniformLocation(warpProgram,"shape");
+        warpRelief = GLES20.glGetUniformLocation(warpProgram,"relief");
 
         GLES20.glGenTextures(textures.length, textures, 0);
         GLES20.glGenFramebuffers(targets.length, targets, 0);
         try {
             texture(textures[0], GUIDE_UNIT, guideWidth, guideHeight, GLES20.GL_NEAREST);
-            texture(textures[1], DEPTH_UNIT, width, height, GLES20.GL_NEAREST);
+            texture(textures[1], DEPTH_UNIT, width, height, GLES20.GL_LINEAR);
             texture(textures[2], OUTPUT_UNIT, width, height, GLES20.GL_LINEAR);
             for (int i=0; i<targets.length; i++) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, targets[i]);
@@ -155,7 +191,7 @@ final class DepthAlignment {
                 GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
     }
 
-    void render(float[] matrix, FloatBuffer triangle, float shift, boolean align) {
+    void render(float[] matrix, FloatBuffer triangle, StereoGeometry geometry, float strength, boolean align) {
         GLES20.glViewport(0, 0, width, height);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         GLES20.glEnableVertexAttribArray(0);
@@ -168,7 +204,10 @@ final class DepthAlignment {
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, targets[1]);
         GLES20.glUseProgram(warpProgram);
-        GLES20.glUniform1f(eyeShift, shift);
+        ScreenProjection screen = geometry.screen();
+        GLES20.glUniform3f(warpShape, geometry.arcWidth(), 2*screen.halfAngle(), geometry.yOffset()/screen.curvedHeight());
+        GLES20.glUniform4f(warpRelief, geometry.inverseDistance(), geometry.halfIpd(), geometry.pivot(),
+                geometry.reliefSpan(strength));
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
     }

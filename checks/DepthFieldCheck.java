@@ -26,7 +26,7 @@ public class DepthFieldCheck {
         float[] raw = new float[width*height];
         Arrays.fill(raw, Float.NaN);
         field.update(raw, true, 1, pixels, map);
-        for (int i=3; i<map.limit(); i+=4) require((map.get(i)&255)==128, "invalid depth must be planar");
+        for (int i=3; i<map.limit(); i+=4) require((map.get(i)&255)==0, "invalid depth must be planar");
 
         for (int y=0; y<fit.height(); y++) for (int x=0; x<fit.width(); x++)
             raw[(fit.top()+y)*width+fit.left()+x] = x < fit.width()/2 ? 0 : 1;
@@ -37,11 +37,11 @@ public class DepthFieldCheck {
             int py = input.top()+(2*y+1)*input.height()/(2*fit.height());
             require(map.get(i)==(byte)px && map.get(i+1)==(byte)py && map.get(i+2)==(byte)(px-py),
                     "reference colour must come from the same original picture position");
-            require((map.get(i+3)&255)==(x < fit.width()/2 ? 0 : 255), "cropped depth and guide must coincide");
+            require((map.get(i+3)&255)==(x < fit.width()/2 ? 1 : 255), "cropped depth and guide must coincide");
         }
         Arrays.fill(raw, 3);
         field.update(raw, true, 1, pixels, map);
-        require((map.get(3)&255)==128, "constant depth must be planar");
+        require((map.get(3)&255)==0, "constant depth must be planar");
         byte[] other = pixels.clone();
         Arrays.fill(other, 0, stride*4, (byte)255);
         require(!DepthField.cut(pixels,other,stride,input), "one border row cannot trigger a cut");

@@ -200,7 +200,7 @@ public final class OpticsCheck {
         check(close(ScreenProjection.extent(63, 93, 823, 1920), 0.63)
                 && close(ScreenProjection.extent(63, 93, 1920, 823), 0.93),
                 "the captured source dimensions select the orientation's saved size");
-        check(ScreenProjection.halfEyeSeparation(0) == 0 && ScreenProjection.halfEyeSeparation(17) == 0,
+        check(ScreenProjection.inverseDistance(0) == 0 && ScreenProjection.inverseDistance(17) == 0,
                 "original and unsupported distances leave calibration and legacy viewing unchanged");
         check(close(ScreenProjection.verticalOffset(12, -26, 823, 1920), -0.12)
                 && close(ScreenProjection.verticalOffset(12, -26, 1920, 823), 0.26),
@@ -208,9 +208,9 @@ public final class OpticsCheck {
         check(close(ScreenProjection.verticalOffset(100, -100, 823, 1920), -0.30)
                 && close(ScreenProjection.verticalOffset(100, -100, 1920, 823), 0.30),
                 "height offset stays within the slider limits");
-        float near = ScreenProjection.halfEyeSeparation(2);
-        check(close(near, 0.016) && close(ScreenProjection.halfEyeSeparation(4), near / 2)
-                && close(ScreenProjection.halfEyeSeparation(8), near / 4),
+        float near = ScreenProjection.inverseDistance(2);
+        check(close(near, 0.5) && close(ScreenProjection.inverseDistance(4), near / 2)
+                && close(ScreenProjection.inverseDistance(8), near / 4),
                 "the same apparent size uses less binocular disparity at larger distances");
     }
 

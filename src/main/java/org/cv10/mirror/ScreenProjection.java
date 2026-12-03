@@ -82,10 +82,9 @@ record ScreenProjection(float width, float height, float halfAngle, float invers
         return -clampHeightOffset(width > height ? landscape : portrait) / 100f;
     }
 
-    static float halfEyeSeparation(int distanceMeters) {
-        // 64 mm nominal interpupillary distance, in units of the virtual screen's apex distance.
+    static float inverseDistance(int distanceMeters) {
         return switch (distanceMeters) {
-            case 2, 4, 8 -> 0.032f / distanceMeters;
+            case 2, 4, 8 -> 1f / distanceMeters;
             default -> 0;
         };
     }

@@ -168,6 +168,9 @@ public final class MainActivity extends Activity {
         toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
 
         expandableSection("立体设置", false);
+        slider(StereoOptions.IPD_MM, "投影瞳距", StereoOptions.read(options).ipdMm(),
+                StereoGeometry.MIN_IPD, StereoGeometry.MAX_IPD, " mm",
+                value -> options.edit().putInt(StereoOptions.IPD_MM, value).apply());
         for (int mode = 1; mode <= 2; mode++) {
             boolean game = mode == 2;
             StereoOptions profile = StereoOptions.profile(options, mode);
@@ -178,7 +181,11 @@ public final class MainActivity extends Activity {
                     index -> options.edit().putInt(modelKey, index).apply());
             slider(strengthKey, name + "立体强度", profile.strength(), 0, 100, "%",
                     value -> options.edit().putInt(strengthKey, value).apply());
+            String popoutKey = game ? StereoOptions.GAME_POPOUT : StereoOptions.VIDEO_POPOUT;
+            slider(popoutKey, name + "出屏范围", profile.popout(), 0, 100, "%",
+                    value -> options.edit().putInt(popoutKey, value).apply());
         }
+        hint("出屏范围越大，越多前景会落在屏幕前。选择 2、4 或 8 米虚拟距离，可以同时看见屏前和屏后的层次。");
         expandableSection("色光设置", false);
         addAmbientSettings();
 

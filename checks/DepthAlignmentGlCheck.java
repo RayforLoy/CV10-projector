@@ -33,7 +33,7 @@ public class DepthAlignmentGlCheck {
             float edge = y < height/2 ? 960 : 840;
             float near = Math.max(0, Math.min(1, x+1-edge*width/WIDTH));
             data.put((byte)Math.round(51+148*near)).put((byte)Math.round(66+115*near))
-                    .put((byte)Math.round(84+69*near)).put((byte)Math.round(255*near));
+                    .put((byte)Math.round(84+69*near)).put((byte)(1+Math.round(254*near)));
         }
         return data.flip();
     }
@@ -71,9 +71,10 @@ public class DepthAlignmentGlCheck {
 
     private static void exercise(int guideWidth, int guideHeight, float[] transform, FloatBuffer triangle) {
         DepthAlignment alignment = new DepthAlignment(WIDTH,HEIGHT);
+        StereoGeometry geometry = new StereoGeometry(ScreenProjection.fit(.76f, WIDTH/(float)HEIGHT,0),2,64,50,0);
         setGate(255);
         alignment.upload(guide(guideWidth,guideHeight),guideWidth,guideHeight);
-        alignment.render(transform,triangle,.01f,true);
+        alignment.render(transform,triangle,geometry,1,true);
         float top = edge(readRow(DepthAlignment.DEPTH_UNIT,HEIGHT/16),0);
         float bottom = edge(readRow(DepthAlignment.DEPTH_UNIT,3*HEIGHT/16),0);
         ByteBuffer eyes = readRow(DepthAlignment.OUTPUT_UNIT,HEIGHT/16);
@@ -82,10 +83,17 @@ public class DepthAlignmentGlCheck {
         require(Math.abs(top-964)<2 && Math.abs(bottom-836)<2,"track opposite 4 px moves in the two image halves");
         require(left>top+5 && right<top-5,"near foreground moves in opposite directions in the two eyes");
         setGate(0);
-        alignment.render(transform,triangle,.01f,false);
+        alignment.render(transform,triangle,geometry,1,false);
         eyes = readRow(DepthAlignment.OUTPUT_UNIT,HEIGHT/16);
         for (int x=0; x<WIDTH/4; x++)
             require((eyes.get(4*x)&255)==128 && (eyes.get(4*x+3)&255)==128,"scene cut has zero disparity");
+        setGate(255);
+        alignment.upload(bytes(4*guideWidth*guideHeight),guideWidth,guideHeight);
+        StereoGeometry allFront = new StereoGeometry(geometry.screen(),2,80,100,0);
+        alignment.render(transform,triangle,allFront,1,true);
+        eyes = readRow(DepthAlignment.OUTPUT_UNIT,HEIGHT/16);
+        for (int x=0; x<WIDTH/4; x++)
+            require((eyes.get(4*x)&255)==128 && (eyes.get(4*x+3)&255)==128,"missing depth stays on the screen");
         alignment.close();
     }
 
@@ -133,6 +141,8 @@ public class DepthAlignmentGlCheck {
             triangle.put(new float[]{-1,-1,3,-1,-1,3}).flip();
             exercise(256,21,matrix,triangle);
             exercise(512,43,matrix,triangle);
+            setGate(255);
+            StereoGeometryGlCheck.run(matrix,triangle);
             System.out.println("GLES RGB alignment, stereo occlusion direction and cut checks passed");
         } finally {
             events.quitSafely();

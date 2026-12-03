@@ -67,7 +67,8 @@ final class StereoDepth {
     private record Job(long frame, long stamp) {}
     private boolean pending = true, ready, failed;
     private volatile boolean closed;
-    private float drawShift, cachedShift;
+    private float drawStrength, cachedStrength;
+    private StereoGeometry cachedGeometry;
     private boolean muted, alignedThisDraw;
     private DepthModel engine;
     private DepthField field;
@@ -206,7 +207,7 @@ final class StereoDepth {
         uploadedJob = task; lastInferenceUs = elapsed / 1000; wake.run();
     }
     private Job uploadedJob;
-    void updateMap(float[] matrix, boolean newFrame, float strength) {
+    void updateMap(float[] matrix, boolean newFrame, StereoGeometry geometry, float strength) {
         if (closed || failed) return;
         if (uploadedJob != null) {
             alignment.upload(map, outputFit.width(), outputFit.height());
@@ -217,15 +218,16 @@ final class StereoDepth {
             uploadedJob = null; job = null;
         }
         sceneGate.update(matrix, newFrame, triangle);
-        drawShift = muted ? 0 : strength * frames.freshness();
-        alignedThisDraw = drawShift > 0 && frames.needsAlignment();
-        if (drawShift > 0 && (alignedThisDraw || drawShift != cachedShift)) {
-            alignment.render(matrix, triangle, drawShift, alignedThisDraw);
+        drawStrength = muted ? 0 : strength * frames.freshness();
+        alignedThisDraw = drawStrength > 0 && frames.needsAlignment();
+        if (drawStrength > 0 && (alignedThisDraw || drawStrength != cachedStrength || !geometry.equals(cachedGeometry))) {
+            alignment.render(matrix, triangle, geometry, drawStrength, alignedThisDraw);
             if (alignedThisDraw) frames.aligned();
+            cachedGeometry = geometry;
         }
-        cachedShift = drawShift;
+        cachedStrength = drawStrength;
     }
-    float shift() { return drawShift; }
+    boolean warpActive() { return drawStrength > 0; }
 
     private String pair() {
         return " rgbFrame=" + frames.rgbFrame + " depthFrame=" + frames.depthFrame
@@ -236,7 +238,7 @@ final class StereoDepth {
         if (failed || frames.depthFrame == 0) return;
         samples++;
         if (alignedThisDraw) alignments++;
-        else if (drawShift > 0) reuses++;
+        else if (drawStrength > 0) reuses++;
         gapFrameSum += frames.gapFrames(); gapNsSum += frames.gapNs();
         maxGapFrames = Math.max(maxGapFrames, frames.gapFrames());
         maxGapNs = Math.max(maxGapNs, frames.gapNs());
@@ -267,7 +269,7 @@ final class StereoDepth {
         Log.e(TAG, model.title + " unavailable", error);
         render.post(() -> {
             if (closed) return;
-            failed = true; job = null; drawShift = 0;
+            failed = true; job = null; drawStrength = 0;
             status.accept(model.title + " 无法运行，当前显示 2D"); wake.run();
         });
     }

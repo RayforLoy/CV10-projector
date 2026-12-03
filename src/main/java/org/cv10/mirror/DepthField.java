@@ -48,16 +48,18 @@ final class DepthField {
         Arrays.sort(samples, 0, count);
         float low = count == 0 ? 0 : samples[count/50];
         float high = count == 0 ? 0 : samples[count-1-count/50];
-        float scale = high > low + 1e-6f ? 255f/(high-low) : 0f;
+        float scale = high > low + 1e-6f ? 254f/(high-low) : 0f;
         int dst = 0;
         for (int y = 0; y < fit.height; y++) {
             int row = (fit.top+y)*rawWidth + fit.left;
             for (int x = 0; x < fit.width; x++, dst += 4) {
                 float depth = raw[row+x];
-                int value = scale == 0 || !Float.isFinite(depth) ? 128
-                        : Math.min(255, Math.max(0, Math.round((depth-low)*scale)));
-                if (history && !reset) {
-                    int old = guide[dst+3]&255, delta = value-old;
+                // Zero carries missing/flat depth through the guide, independent of the selected screen plane.
+                int value = scale == 0 || !Float.isFinite(depth) ? 0
+                        : 1 + Math.min(254, Math.max(0, Math.round((depth-low)*scale)));
+                int old = guide[dst+3]&255;
+                if (history && !reset && value != 0 && old != 0) {
+                    int delta = value-old;
                     if (Math.abs(delta) < 3) value = old;
                     else if (Math.abs(delta) < 54) value = old + Math.round(delta*alpha);
                 }

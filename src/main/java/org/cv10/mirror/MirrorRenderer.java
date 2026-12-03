@@ -52,7 +52,7 @@ final class MirrorRenderer {
         uniform samplerExternalOES phone;
         uniform sampler2D ambientPalette;
         uniform sampler2D depthMap;
-        uniform float stereoShift;
+        uniform float stereoEnabled, reliefUnit;
         uniform mat4 textureTransform;
         uniform vec2 size, cursor;
         uniform vec3 ambientMargin; // horizontal, above, below
@@ -62,6 +62,7 @@ final class MirrorRenderer {
         uniform float tangentSpan;
         uniform float screenYOffset;
         uniform vec3 eyeOrigin; // horizontal and vertical in tangent units, forward in screen depths
+        uniform vec3 eyeMeters; // same rotated axes, before dividing by virtual distance
         uniform float cursorVisible, testEye;
         uniform vec2 cursorEffects;
         uniform vec2 controlPoint;
@@ -110,11 +111,13 @@ final class MirrorRenderer {
             return cursorEffects.x > 0.5 ? vec3(1.0, 0.18, 0.18) : vec3(1.0, 0.94, 0.45);
         }
 
-        vec3 paint(vec3 ray, float shiftAmount) {
+        """ + StereoGeometry.REPROJECT + """
+        vec3 paint(vec3 ray) {
             if (ray.z <= 0.0001) return vec3(0.0);
             vec2 slope = ray.xy / ray.z;
             vec2 apex = eyeOrigin.xy + slope * (1.0 - eyeOrigin.z);
             vec2 uv;
+            vec2 normal = vec2(0.,1.);
             if (surround.x > 0.0) {
                 vec2 rimPlane = eyeOrigin.xy + slope * (curvedRim.x - eyeOrigin.z);
                 if (ambientMargin.x > 0.0 && abs(rimPlane.x) > curvedRim.y) {
@@ -134,7 +137,8 @@ final class MirrorRenderer {
                     float discriminant = b * b - q * (1.0 + dx * dx) * c;
                     if (discriminant < 0.0) return vec3(0.0);
                     float depthFromApex = -c / (b + sqrt(discriminant));
-                    float angle = atan(q * (x + dx * depthFromApex), 1.0 + q * depthFromApex);
+                    normal = vec2(q * (x + dx * depthFromApex), 1.0 + q * depthFromApex);
+                    float angle = atan(normal.x, normal.y);
                     float y = apex.y + slope.y * depthFromApex - screenYOffset;
                     uv = vec2(angle / (2.0 * surround.x), y / surround.z) + 0.5;
                 }
@@ -170,11 +174,10 @@ final class MirrorRenderer {
                     : mix(testEye < 0.5 ? vec3(0.02, 0.15, 0.48) : vec3(0.48, 0.15, 0.02), vec3(0.86), line);
             }
             // Both the sampled phone image and CF20 marker use the same inverse stereo warp.
-            if (!outside && shiftAmount > 0.0) {
+            if (!outside && stereoEnabled > 0.0) {
                 vec4 field = texture2D(depthMap, uv);
-                float shift = testEye < 0.5 ? (128.0 - field.r * 255.0)/127.0
-                                            : (field.a * 255.0 - 128.0)/127.0;
-                uv.x = clamp(uv.x + shift * shiftAmount, 0.0, 1.0);
+                float inverseChange = ((testEye < .5 ? field.r : field.a)*255.-128.)*reliefUnit;
+                uv = clamp(reliefUv(uv,slope,normal,eyeMeters,inverseChange,size,surround,tangentSpan),0.,1.);
             }
             float cursorDistanceSquared = 1.0;
             if (cursorVisible > 0.5) {
@@ -200,7 +203,7 @@ final class MirrorRenderer {
         }
 
         void main() {
-            gl_FragColor = vec4(paint(red,stereoShift).r, paint(green,stereoShift).g, paint(blue,stereoShift).b, 1.0);
+            gl_FragColor = vec4(paint(red).r, paint(green).g, paint(blue).b, 1.0);
         }
         """;
 
@@ -212,7 +215,7 @@ final class MirrorRenderer {
     private Handler depthWorker;
     private StereoOptions stereoOptions;
     private StereoDepth depth;
-    private int stereoShift;
+    private int stereoEnabled, eyeMeters;
     private boolean depthUnavailable, trackCadence;
     volatile String stereoStatus = "";
     private final Consumer<String> errors;
@@ -257,7 +260,8 @@ final class MirrorRenderer {
     private int portraitHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
     private int landscapeHeightOffset = MirrorApp.DEFAULT_HEIGHT_OFFSET;
     private int surroundAngle;
-    private float halfEyeSeparation;
+    private int distanceMeters;
+    private StereoGeometry geometry;
     private ScreenProjection screen;
     private ScreenProjection.Margin ambientMargin;
     private long framePeriodNanos, nextDrawNanos, sampleStartNanos;
@@ -363,7 +367,8 @@ final class MirrorRenderer {
                 ambientPalette.reset();
                 ambientMargin = null;
             }
-            halfEyeSeparation = ScreenProjection.halfEyeSeparation(distanceMeters);
+            this.distanceMeters = distanceMeters;
+            geometry = null;
             stabilizer.setReturnSpeed(returnSpeed);
             stabilizer.setReturnDelay(returnDelayMs);
             requestDraw();
@@ -438,7 +443,9 @@ final class MirrorRenderer {
         ambientMarginUniform = uniform("ambientMargin");
         GLES20.glUniform1i(uniform("ambientPalette"), AmbientPalette.TEXTURE_UNIT);
         GLES20.glUniform1i(uniform("depthMap"), DepthAlignment.OUTPUT_UNIT);
-        stereoShift = uniform("stereoShift");
+        stereoEnabled = uniform("stereoEnabled");
+        eyeMeters = uniform("eyeMeters");
+        GLES20.glUniform1f(uniform("reliefUnit"), StereoGeometry.MAX_RELIEF/127f);
 
         GLES20.glGenBuffers(2, mesh, 0);
         int[] indices = new int[1];
@@ -575,6 +582,23 @@ final class MirrorRenderer {
             require(EGL14.eglSwapBuffers(egl, window), "外屏提交失败");
             return;
         }
+        if (screen == null) {
+            screen = switch (calibration) {
+                case EYE_GRID -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.55f, 0);
+                case SIEMENS_STAR -> ScreenProjection.fit(0.72f, 1f, 0);
+                case CONTROL_POINTS -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE),
+                        ControlPointCalibration.CHART_ASPECT, 0);
+                case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
+                        sourceWidth / (float) sourceHeight, surroundAngle);
+            };
+            ambientMargin = null;
+            geometry = null;
+        }
+        float yOffset = test ? 0 : ScreenProjection.verticalOffset(
+                portraitHeightOffset, landscapeHeightOffset, sourceWidth, sourceHeight);
+        if (geometry == null) geometry = new StereoGeometry(screen, distanceMeters,
+                stereoOptions == null ? StereoGeometry.DEFAULT_IPD : stereoOptions.ipdMm(),
+                stereoOptions == null ? 50 : stereoOptions.popout(), yOffset);
         boolean ambient = ambientOptions.enabled() && !test;
         if (!test && stereoOptions != null && stereoOptions.active() && !depthUnavailable) {
             try {
@@ -589,7 +613,7 @@ final class MirrorRenderer {
                     newFrame = true;
                 }
                 boolean rgbChanged = newFrame && depth.newFrame(texture.getTimestamp());
-                depth.updateMap(transform, rgbChanged, stereoOptions.eyeShift());
+                depth.updateMap(transform, rgbChanged, geometry, stereoOptions.amount());
                 if (depth.wantsFrame(startNanos)) {
                     current(depth.surface);
                     try { depth.capture(transform, startNanos); }
@@ -607,21 +631,8 @@ final class MirrorRenderer {
         else ambientPalette.reset();
         GLES20.glUseProgram(program);
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
-        GLES20.glUniform1f(stereoShift, depth != null && !test ? depth.shift() : 0);
+        GLES20.glUniform1f(stereoEnabled, depth != null && !test && depth.warpActive() ? 1 : 0);
         GLES20.glUniformMatrix4fv(textureTransform, 1, false, transform, 0);
-        if (screen == null) {
-            screen = switch (calibration) {
-                case EYE_GRID -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE), 1.55f, 0);
-                case SIEMENS_STAR -> ScreenProjection.fit(0.72f, 1f, 0);
-                case CONTROL_POINTS -> ScreenProjection.fit(Optics.screenExtent(Optics.DEFAULT_SCREEN_SIZE),
-                        ControlPointCalibration.CHART_ASPECT, 0);
-                case NONE -> ScreenProjection.fit(ScreenProjection.extent(portraitSize, landscapeSize, sourceWidth, sourceHeight),
-                        sourceWidth / (float) sourceHeight, surroundAngle);
-            };
-            ambientMargin = null;
-        }
-        float yOffset = test ? 0 : ScreenProjection.verticalOffset(
-                portraitHeightOffset, landscapeHeightOffset, sourceWidth, sourceHeight);
         if (ambient && ambientMargin == null) ambientMargin = ambientOptions.margin(screen, yOffset);
         ScreenProjection.Margin margin = ambient ? ambientMargin : ScreenProjection.Margin.NONE;
         GLES20.glUniform3f(ambientMarginUniform, (float) margin.x(), (float) margin.top(), (float) margin.bottom());
@@ -666,10 +677,13 @@ final class MirrorRenderer {
                         (point / field.side) / (float) steps);
             }
             // The first matrix column rotates the horizontal eye separation into the anchor's frame.
-            float baseline = test ? 0 : (eye == 0 ? -halfEyeSeparation : halfEyeSeparation);
+            float baseline = test ? 0 : (eye == 0 ? -geometry.halfIpd() : geometry.halfIpd());
             float originX = baseline * eyeToAnchorMatrix[0] / TANGENT_SPAN;
             float originY = -baseline * eyeToAnchorMatrix[1] / TANGENT_SPAN;
             float originZ = -baseline * eyeToAnchorMatrix[2];
+            GLES20.glUniform3f(eyeMeters, originX, originY, originZ);
+            float inverse = geometry.inverseDistance();
+            originX *= inverse; originY *= inverse; originZ *= inverse;
             GLES20.glUniform3f(eyeOrigin, originX, originY, originZ);
             if (curved) {
                 // The curved frustum is constant across fragments for each eye.

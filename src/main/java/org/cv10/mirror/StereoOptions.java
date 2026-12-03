@@ -3,9 +3,10 @@ package org.cv10.mirror;
 
 import android.content.SharedPreferences;
 
-record StereoOptions(int mode, Model model, int strength) {
+record StereoOptions(int mode, Model model, int strength, int ipdMm, int popout) {
     static final String MODE = "stereoMode", VIDEO_MODEL = "stereoVideoModel", GAME_MODEL = "stereoGameModel",
-            VIDEO_STRENGTH = "stereoVideoStrength", GAME_STRENGTH = "stereoGameStrength";
+            VIDEO_STRENGTH = "stereoVideoStrength", GAME_STRENGTH = "stereoGameStrength",
+            IPD_MM = "stereoProjectionIpdMm", VIDEO_POPOUT = "stereoVideoPopout", GAME_POPOUT = "stereoGamePopout";
     enum Model {
         ZIP("ZipDepth", "zipdepth_512x288_fp16.tflite", 512, 288),
         MIDAS("MiDaS", "midas.tflite", 256, 256);
@@ -23,9 +24,12 @@ record StereoOptions(int mode, Model model, int strength) {
         boolean game = mode == 2;
         int selected = prefs.getInt(game ? GAME_MODEL : VIDEO_MODEL, game ? 1 : 0);
         int strength = prefs.getInt(game ? GAME_STRENGTH : VIDEO_STRENGTH, game ? 30 : 55);
-        return new StereoOptions(mode, selected == 1 ? Model.MIDAS : Model.ZIP, Math.max(0, Math.min(100, strength)));
+        int ipd = prefs.getInt(IPD_MM, StereoGeometry.DEFAULT_IPD);
+        int popout = prefs.getInt(game ? GAME_POPOUT : VIDEO_POPOUT, 50);
+        return new StereoOptions(mode, selected == 1 ? Model.MIDAS : Model.ZIP, Math.max(0, Math.min(100, strength)),
+                Math.max(StereoGeometry.MIN_IPD, Math.min(StereoGeometry.MAX_IPD, ipd)), Math.max(0, Math.min(100,popout)));
     }
     boolean active() { return mode != 0 && strength > 0; }
     int targetRate() { return mode == 2 ? 30 : 24; }
-    float eyeShift() { return strength * 0.0001f; } // At 100%, each eye can move 1% of the picture width.
+    float amount() { return strength / 100f; }
 }
