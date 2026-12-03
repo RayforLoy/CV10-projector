@@ -22,7 +22,6 @@ final class Headset implements AutoCloseable {
     static final int WORN = 1;
     static final int BRIGHTNESS_MAX = Cv10Brightness.MAX;
     static final int BRIGHTNESS_UNAVAILABLE = Cv10Brightness.UNAVAILABLE;
-    static final int BRIGHTNESS_FAILED = Cv10Brightness.FAILED;
     private static final long WEAR_POLL_MS = 200, IMU_RETRY_MS = 2000;
     private final UsbManager usb;
     private final UsbDevice device;

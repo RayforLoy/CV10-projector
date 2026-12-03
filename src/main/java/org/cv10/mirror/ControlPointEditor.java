@@ -83,9 +83,7 @@ final class ControlPointEditor {
                     if (pointer < 0) export.accept(draft.field());
                 }),
                 button("保存为配置", () -> {
-                    if (pointer >= 0) return;
-                    save.accept(draft.field());
-                    dismiss();
+                    if (pointer < 0) save.accept(draft.field());
                 }));
         dialog.setContentView(content);
     }

@@ -59,13 +59,19 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
                     MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND_ANGLE,
-                    MirrorApp.CALIBRATION_PROFILE, MirrorApp.USE_SAVED_CALIBRATION,
+                    CalibrationPresets.ACTIVE,
                     MirrorApp.AMBIENT_LIGHT, MirrorApp.AMBIENT_LIFT_DARK, MirrorApp.AMBIENT_SAMPLE, MirrorApp.AMBIENT_GAIN,
                     MirrorApp.AMBIENT_RELATIVE_WIDTH, MirrorApp.AMBIENT_ANGLE, MirrorApp.AMBIENT_WIDTH -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
             case MirrorApp.CF20_PAD_SPEED, MirrorApp.CF20_TRIGGER_ANGLE_TENTHS -> applyMouseOptions();
-            case MirrorApp.HEADSET_BRIGHTNESS -> { } // The HID write was already confirmed before saving.
-            default -> applyOptions();
+            case MirrorApp.HEADSET_BRIGHTNESS, MirrorApp.FAVORITE_SETTINGS, CalibrationPresets.NAMES -> { }
+            default -> {
+                if (key.startsWith(CalibrationPresets.PROFILE_PREFIX)) {
+                    if (key.equals(CalibrationPresets.PROFILE_PREFIX + CalibrationPresets.selected(p))) {
+                        applyPictureOptions();
+                    }
+                } else applyOptions();
+            }
         }
     };
     private DisplayManager displays;
@@ -381,7 +387,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
         if (renderer == null || ending) return;
         MirrorApp.HeadMode mode = MirrorApp.headMode(options);
         ControlPointCalibration.Preview correction = calibrationPreview != null ? calibrationPreview
-                : new ControlPointCalibration.Preview(MirrorApp.activeCalibration(options), -1);
+                : new ControlPointCalibration.Preview(CalibrationPresets.active(options), -1);
         renderer.options(mode, calibration,
                 MirrorApp.screenSize(options, MirrorApp.PORTRAIT_SIZE),
                 MirrorApp.screenSize(options, MirrorApp.LANDSCAPE_SIZE),

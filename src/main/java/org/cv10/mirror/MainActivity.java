@@ -29,14 +29,18 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputFilter;
+import android.text.TextUtils;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListPopupWindow;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -48,9 +52,13 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 
@@ -62,10 +70,19 @@ public final class MainActivity extends Activity {
     private static final String[] HEAD_MODES = {"居中", "跟随", "悬浮"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences options;
-    private LinearLayout column, body;
+    private LinearLayout column, body, allSettings, favoriteSettings;
+    private ScrollView scroll;
     private TextView status, displayStatus, controller, permissionStatus;
-    private Button start, recenter, test, siemensStar, requestUsb, authorize, headsetBrightness, calibrate;
-    private RadioGroup calibrationPresets;
+    private TextView emptyFavorites, brightnessStatus;
+    private Button start, recenter, test, siemensStar, requestUsb, authorize, calibrate, calibrationPresets, renamePreset;
+    private SeekBar headsetBrightness;
+    private UsbDevice brightnessDevice;
+    private boolean brightnessBusy, brightnessRead, brightnessVisible;
+    private int brightnessRequest, confirmedBrightness;
+    private final LinkedHashMap<String, SettingRow> settingRows = new LinkedHashMap<>();
+    private final Set<String> favorites = new HashSet<>();
+    private boolean showingFavorites;
+    private record SettingRow(LinearLayout home, LinearLayout view, Button star, String title) {}
     private ControlPointEditor calibrationEditor;
     private int documentRequest;
     private String exportProfile;
@@ -84,6 +101,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         options = MirrorApp.options(this);
+        favorites.addAll(options.getStringSet(MirrorApp.FAVORITE_SETTINGS, Set.of()));
         if (saved != null) {
             documentRequest = saved.getInt("calibrationDocumentRequest");
             exportProfile = saved.getString("calibrationExportProfile");
@@ -91,7 +109,9 @@ public final class MainActivity extends Activity {
         Shizuku.addRequestPermissionResultListener(shizukuResult);
         LinearLayout shell = stack();
         addCalibrationPresets(shell);
-        ScrollView scroll = new ScrollView(this);
+        RadioGroup pages = modeSelector(new String[]{"收藏", "全部设置"});
+        addTopControl(shell, pages);
+        scroll = new ScrollView(this);
         column = stack();
         column.setPadding(dp(16), dp(16), dp(16), dp(16));
         scroll.setFillViewport(true);
@@ -107,7 +127,26 @@ public final class MainActivity extends Activity {
         setContentView(shell);
 
         addHeader();
+        favoriteSettings = card(column);
+        body = favoriteSettings;
+        emptyFavorites = hint("还没有收藏。在「全部设置」中点选项旁的 ☆ 即可添加。");
+        emptyFavorites.setPadding(0, dp(12), 0, dp(12));
+        allSettings = stack();
+        column.addView(allSettings);
+        addSettings();
+        boolean openFavorites = saved == null || saved.getBoolean("showFavorites", true);
+        pages.check(pages.getChildAt(openFavorites ? 0 : 1).getId());
+        pages.setOnCheckedChangeListener((group, id) -> {
+            showSettings(id == group.getChildAt(0).getId());
+            scroll.scrollTo(0, 0);
+            refreshStatus();
+        });
+        showSettings(openFavorites);
+        refreshCalibrationPresets();
+        refreshStatus();
+    }
 
+    private void addSettings() {
         section("画面");
         addHeadMode();
         addSurroundAngle();
@@ -117,13 +156,13 @@ public final class MainActivity extends Activity {
         addScreenSize("横屏画面大小", MirrorApp.LANDSCAPE_SIZE);
         SeekBar landscapeOffset = addHeightOffset("横屏高度偏移", MirrorApp.LANDSCAPE_HEIGHT_OFFSET);
         hint("正值向上，负值向下。");
-        button("高度偏移归零", () -> {
+        button("resetOffsets", "高度偏移归零", () -> {
             portraitOffset.setProgress(0);
             landscapeOffset.setProgress(0);
             options.edit().putInt(MirrorApp.PORTRAIT_HEIGHT_OFFSET, 0)
                     .putInt(MirrorApp.LANDSCAPE_HEIGHT_OFFSET, 0).apply();
         });
-        button("虚拟距离", this::distanceChoices);
+        button(MirrorApp.VIEW_DISTANCE, "虚拟距离", this::distanceChoices);
         toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
 
         expandableSection("色光设置", false);
@@ -131,57 +170,57 @@ public final class MainActivity extends Activity {
 
         expandableSection("跟随与回正", MirrorApp.headMode(options) != MirrorApp.HeadMode.FIXED);
         hint("悬浮保持当前方向。用底部「重新居中」或长按 CF20 Home 回正。");
-        slider("回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
+        slider(MirrorApp.RETURN_DELAY_MS, "回正延迟", options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS),
                 0, Stabilizer.MAX_RETURN_DELAY_MS, " ms",
                 selected -> options.edit().putInt(MirrorApp.RETURN_DELAY_MS, selected).apply());
         hint("自动跟随时，戴上眼镜立即回正。之后偏离画面约 4° 并停稳才开始计时。");
-        slider("回正速度", options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
+        slider(MirrorApp.RETURN_SPEED, "回正速度", options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 Stabilizer.MIN_RETURN_SPEED, Stabilizer.MAX_RETURN_SPEED, "%",
                 selected -> options.edit().putInt(MirrorApp.RETURN_SPEED, selected).apply());
 
         expandableSection("双眼校准", false);
-        calibrate = button("控制点补偿", this::editCalibration);
-        button("导入配置文件", this::importCalibration);
-        test = button("双眼校准图", () -> toggleCalibration(CalibrationPattern.EYE_GRID));
-        siemensStar = button("西门子星图", () -> toggleCalibration(CalibrationPattern.SIEMENS_STAR));
+        calibrate = button("controlPoints", "控制点补偿", this::editCalibration);
+        button("importCalibration", "导入配置文件", this::importCalibration);
+        renamePreset = button("renameEyePreset", "重命名当前眼位配置", this::renameCalibration);
+        test = button("eyeGrid", "双眼校准图", () -> toggleCalibration(CalibrationPattern.EYE_GRID));
+        siemensStar = button("siemensStar", "西门子星图", () -> toggleCalibration(CalibrationPattern.SIEMENS_STAR));
 
         expandableSection("刷新率", false);
-        button("眼镜刷新率", this::panelChoices);
-        button("手机高刷", this::phoneChoices);
+        button(MirrorApp.PANEL, "眼镜刷新率", this::panelChoices);
+        button(MirrorApp.PHONE, "手机高刷", this::phoneChoices);
 
         expandableSection("声音与亮度", false);
-        button("媒体输出", this::audioChoices);
-        headsetBrightness = button("眼镜亮度", this::headsetBrightnessChoices);
-        button("投屏后手机亮度", this::brightnessChoices);
+        button(MirrorApp.AUDIO, "媒体输出", this::audioChoices);
+        addHeadsetBrightness();
+        button(MirrorApp.BRIGHTNESS, "投屏后手机亮度", this::brightnessChoices);
         toggle("投屏时延长亮屏时间", MirrorApp.KEEP_ON, true);
 
         expandableSection("CF20 空鼠", false);
         controller = line("");
-        button("搜索 CF20", this::scanControllers);
-        button("手动填写蓝牙地址", this::editAddress);
-        button("取消连接", () -> setAddress(""));
-        slider("触摸板速度", options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED),
+        button("scanCf20", "搜索 CF20", this::scanControllers);
+        button(MirrorApp.CF20, "手动填写蓝牙地址", this::editAddress);
+        button("disconnectCf20", "取消连接", () -> setAddress(""));
+        slider(MirrorApp.CF20_PAD_SPEED, "触摸板速度", options.getInt(MirrorApp.CF20_PAD_SPEED, ControllerMouse.DEFAULT_PAD_SPEED),
                 ControllerMouse.MIN_PAD_SPEED, ControllerMouse.MAX_PAD_SPEED, "%",
                 selected -> options.edit().putInt(MirrorApp.CF20_PAD_SPEED, selected).apply());
-        slider("扳机拖动角度阈值", MirrorApp.triggerAngleTenths(options), 0, TriggerDrag.MAX_ANGLE_TENTHS,
+        slider(MirrorApp.CF20_TRIGGER_ANGLE_TENTHS, "扳机拖动角度阈值", MirrorApp.triggerAngleTenths(options), 0, TriggerDrag.MAX_ANGLE_TENTHS,
                 tenths -> getString(R.string.slider_angle_value, tenths / 10.0),
                 tenths -> options.edit().putInt(MirrorApp.CF20_TRIGGER_ANGLE_TENTHS, tenths).apply());
         hint("触摸即按住，抬手松开。Home 短按回桌面，双击打开最近任务，短按后接长按重置手柄指向。");
-        button("开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        button("openAccessibility", "开启无障碍空鼠", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
         expandableSection("系统授权", false);
-        authorize = button("通过 Shizuku 一键授权", this::shizuku);
+        authorize = button("authorizeShizuku", "通过 Shizuku 一键授权", this::shizuku);
         permissionStatus = hint("可开启附近设备、通知、修改系统设置、悬浮窗和 CV10 空鼠。");
-        button("授权附近设备", () -> requestPermissions(
+        button("authorizeBluetooth", "授权附近设备", () -> requestPermissions(
                 new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, BLUETOOTH_GRANT));
-        button("授权手机亮度与亮屏时间", () -> appSettings(Settings.ACTION_MANAGE_WRITE_SETTINGS));
-        button("授权通知中的停止按钮", () -> {
+        button("authorizeWriteSettings", "授权手机亮度与亮屏时间", () -> appSettings(Settings.ACTION_MANAGE_WRITE_SETTINGS));
+        button("authorizeNotifications", "授权通知中的停止按钮", () -> {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
         });
         toggle("授权后使用外屏悬浮窗", MirrorService.PREFER_OVERLAY, true);
-        button("授权外屏悬浮窗", () -> appSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
-        refreshStatus();
+        button("authorizeOverlay", "授权外屏悬浮窗", () -> appSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
     }
 
     private void addHeader() {
@@ -199,14 +238,15 @@ public final class MainActivity extends Activity {
         titlePosition.setMarginStart(dp(10));
         header.addView(title, titlePosition);
         column.addView(header);
-        body = card();
+        body = card(column);
         body.setMinimumHeight(dp(72));
         status = line("");
         status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         status.setCompoundDrawablePadding(dp(8));
         statusDot(false);
         displayStatus = hint("");
-        requestUsb = button("申请 CV10 USB 权限", this::requestUsbPermission);
+        requestUsb = actionButton("申请 CV10 USB 权限", this::requestUsbPermission);
+        body.addView(requestUsb, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void requestUsbPermission() {
@@ -216,28 +256,46 @@ public final class MainActivity extends Activity {
     }
 
     private void addHeadMode() {
-        addModeSelector(HEAD_MODES, MirrorApp.headMode(options).ordinal(), index -> {
+        addModeSelector(MirrorApp.HEAD_MODE, "定位模式", HEAD_MODES, MirrorApp.headMode(options).ordinal(), index -> {
             options.edit().putString(MirrorApp.HEAD_MODE, MirrorApp.HeadMode.values()[index].name()).apply();
             refreshStatus();
         });
     }
 
     private void addCalibrationPresets(LinearLayout shell) {
-        calibrationPresets = modeSelector(new String[]{"华为预设", "已保存配置"});
+        calibrationPresets = actionButton("", this::showCalibrationPresets);
+        calibrationPresets.setSingleLine(true);
+        calibrationPresets.setEllipsize(TextUtils.TruncateAt.END);
+        addTopControl(shell, calibrationPresets);
+    }
+
+    private void addTopControl(LinearLayout shell, View control) {
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.setMargins(dp(16), dp(5), dp(16), 0);
-        shell.addView(calibrationPresets, size);
-        refreshCalibrationPresets();
-        calibrationPresets.setOnCheckedChangeListener((group, id) ->
-                options.edit().putBoolean(MirrorApp.USE_SAVED_CALIBRATION, id == group.getChildAt(1).getId()).apply());
+        shell.addView(control, size);
+    }
+
+    private void showCalibrationPresets() {
+        var names = CalibrationPresets.names(options);
+        names.add(0, CalibrationPresets.FACTORY);
+        ListPopupWindow menu = new ListPopupWindow(this);
+        menu.setAnchorView(calibrationPresets);
+        menu.setWidth(calibrationPresets.getWidth());
+        menu.setModal(true);
+        menu.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_activated_1, names));
+        menu.setOnItemClickListener((parent, view, position, id) -> {
+            CalibrationPresets.select(options, names.get(position));
+            refreshCalibrationPresets();
+            menu.dismiss();
+        });
+        menu.show();
+        menu.setSelection(names.indexOf(CalibrationPresets.selected(options)));
     }
 
     private void refreshCalibrationPresets() {
-        boolean available = MirrorApp.savedCalibration(options) != null;
-        calibrationPresets.setVisibility(available ? View.VISIBLE : View.GONE);
-        int selected = available && options.getBoolean(MirrorApp.USE_SAVED_CALIBRATION, true) ? 1 : 0;
-        RadioButton button = (RadioButton) calibrationPresets.getChildAt(selected);
-        if (!button.isChecked()) calibrationPresets.check(button.getId());
+        String name = CalibrationPresets.selected(options);
+        updateText(calibrationPresets, "眼位预设  ·  " + name + "  ▾");
+        renamePreset.setEnabled(!CalibrationPresets.FACTORY.equals(name));
     }
 
     private void addActions(LinearLayout shell) {
@@ -262,9 +320,13 @@ public final class MainActivity extends Activity {
         shell.addView(actions, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void addModeSelector(String[] labels, int selected, IntConsumer changed) {
+    private void addModeSelector(String key, String title, String[] labels, int selected, IntConsumer changed) {
+        LinearLayout target = setting(key, title);
+        TextView label = text(title, 15, R.color.projector_text);
+        label.setPadding(0, dp(8), 0, dp(4));
+        target.addView(label);
         RadioGroup modes = modeSelector(labels);
-        body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
+        target.addView(modes, new LinearLayout.LayoutParams(-1, -2));
         modes.check(modes.getChildAt(selected).getId());
         modes.setOnCheckedChangeListener((group, id) -> {
             int index = group.indexOfChild(group.findViewById(id));
@@ -284,11 +346,11 @@ public final class MainActivity extends Activity {
     }
 
     private void addSurroundAngle() {
-        SeekBar angle = slider("环绕角", MirrorApp.surroundAngle(options),
+        SeekBar angle = slider(MirrorApp.SURROUND_ANGLE, "环绕角", MirrorApp.surroundAngle(options),
                 0, ScreenProjection.MAX_SURROUND_ANGLE, "°",
                 selected -> options.edit().putInt(MirrorApp.SURROUND_ANGLE, selected).apply());
         hint("角度越大，两侧越向你弯曲。0° 为平面。");
-        button("恢复 " + ScreenProjection.DEFAULT_SURROUND_ANGLE + "°", () -> {
+        button("resetSurround", "恢复 " + ScreenProjection.DEFAULT_SURROUND_ANGLE + "°", () -> {
             angle.setProgress(ScreenProjection.DEFAULT_SURROUND_ANGLE);
             options.edit().putInt(MirrorApp.SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE).apply();
         });
@@ -296,19 +358,17 @@ public final class MainActivity extends Activity {
 
     private void addAmbientSettings() {
         AmbientOptions ambient = MirrorApp.ambientOptions(options);
-        line("色光亮度映射");
-        addModeSelector(new String[]{"线性", "暗部提亮"}, ambient.liftDark() ? 1 : 0,
+        addModeSelector(MirrorApp.AMBIENT_LIFT_DARK, "色光亮度映射", new String[]{"线性", "暗部提亮"}, ambient.liftDark() ? 1 : 0,
                 index -> options.edit().putBoolean(MirrorApp.AMBIENT_LIFT_DARK, index == 1).apply());
-        slider("色光亮度增益", ambient.gainPercent(), 0, AmbientOptions.MAX_GAIN_PERCENT, "%",
+        slider(MirrorApp.AMBIENT_GAIN, "色光亮度增益", ambient.gainPercent(), 0, AmbientOptions.MAX_GAIN_PERCENT, "%",
                 percent -> options.edit().putInt(MirrorApp.AMBIENT_GAIN, percent).apply());
-        slider("采样宽度", ambient.samplePercent(), 1, AmbientOptions.MAX_SAMPLE_PERCENT, "%",
+        slider(MirrorApp.AMBIENT_SAMPLE, "采样宽度", ambient.samplePercent(), 1, AmbientOptions.MAX_SAMPLE_PERCENT, "%",
                 percent -> options.edit().putInt(MirrorApp.AMBIENT_SAMPLE, percent).apply());
         hint("从边缘向画面内取色，百分比按画面宽或高计算。");
 
-        line("色光宽度");
         LinearLayout angle = stack();
         LinearLayout ratio = stack();
-        addModeSelector(new String[]{"固定角度", "画面比例"}, ambient.relativeWidth() ? 1 : 0, index -> {
+        addModeSelector(MirrorApp.AMBIENT_RELATIVE_WIDTH, "色光宽度", new String[]{"固定角度", "画面比例"}, ambient.relativeWidth() ? 1 : 0, index -> {
             boolean relative = index == 1;
             angle.setVisibility(relative ? View.GONE : View.VISIBLE);
             ratio.setVisibility(relative ? View.VISIBLE : View.GONE);
@@ -318,10 +378,10 @@ public final class MainActivity extends Activity {
         parent.addView(angle);
         parent.addView(ratio);
         body = angle;
-        slider("色光角度", ambient.angleDegrees(), 1, AmbientOptions.MAX_ANGLE_DEGREES, "°",
+        slider(MirrorApp.AMBIENT_ANGLE, "色光角度", ambient.angleDegrees(), 1, AmbientOptions.MAX_ANGLE_DEGREES, "°",
                 degrees -> options.edit().putInt(MirrorApp.AMBIENT_ANGLE, degrees).apply());
         body = ratio;
-        slider("色光比例", ambient.widthPercent(), 1, AmbientOptions.MAX_WIDTH_PERCENT, "%",
+        slider(MirrorApp.AMBIENT_WIDTH, "色光比例", ambient.widthPercent(), 1, AmbientOptions.MAX_WIDTH_PERCENT, "%",
                 percent -> options.edit().putInt(MirrorApp.AMBIENT_WIDTH, percent).apply());
         hint("每侧色光占画面相应宽或高的比例。");
         body = parent;
@@ -330,13 +390,13 @@ public final class MainActivity extends Activity {
     }
 
     private void addScreenSize(String label, String preference) {
-        slider(label, MirrorApp.screenSize(options, preference),
+        slider(preference, label, MirrorApp.screenSize(options, preference),
                 Optics.MIN_SCREEN_SIZE, Optics.MAX_SCREEN_SIZE, "%",
                 selected -> options.edit().putInt(preference, selected).apply());
     }
 
     private SeekBar addHeightOffset(String label, String preference) {
-        return slider(label, MirrorApp.heightOffset(options, preference),
+        return slider(preference, label, MirrorApp.heightOffset(options, preference),
                 -ScreenProjection.MAX_HEIGHT_OFFSET, ScreenProjection.MAX_HEIGHT_OFFSET, "%",
                 selected -> options.edit().putInt(preference, selected).apply());
     }
@@ -401,6 +461,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        out.putBoolean("showFavorites", showingFavorites);
         out.putInt("calibrationDocumentRequest", documentRequest);
         out.putString("calibrationExportProfile", exportProfile);
     }
@@ -430,6 +491,7 @@ public final class MainActivity extends Activity {
         summary.append(" · CV10 USB ").append(usbStatus);
         requestUsb.setVisibility(device != null && !authorized ? View.VISIBLE : View.GONE);
         requestUsb.setEnabled(!requesting);
+        refreshHeadsetBrightness(usb, authorized ? device : null);
         if (session != null && session.submitHz() >= 0) {
             summary.append("\n应用提交约 ").append(MirrorService.formatHz((float) session.submitHz()));
         }
@@ -437,6 +499,7 @@ public final class MainActivity extends Activity {
         updateText(displayStatus, summary.toString());
         if (sessionActive != (session != null)) {
             sessionActive = session != null;
+            brightnessRead = false;
             updateProjectionAction(sessionActive);
             statusDot(sessionActive);
         }
@@ -463,7 +526,7 @@ public final class MainActivity extends Activity {
     private void editCalibration() {
         MirrorService session = MirrorService.running;
         if (session == null || calibrationEditor != null) return;
-        calibrationEditor = new ControlPointEditor(this, MirrorApp.activeCalibration(options),
+        calibrationEditor = new ControlPointEditor(this, CalibrationPresets.active(options),
                 session::previewCalibration, this::saveCalibration, this::exportCalibration, () -> {
                     calibrationEditor = null;
                     session.finishCalibration();
@@ -472,9 +535,65 @@ public final class MainActivity extends Activity {
     }
 
     private void saveCalibration(ControlPointCalibration field) {
-        MirrorApp.saveCalibration(options, field);
+        ControlPointEditor editor = calibrationEditor;
+        if (editor == null) return;
+        String selected = CalibrationPresets.selected(options);
+        String replacing = CalibrationPresets.FACTORY.equals(selected) ? null : selected;
+        String suggested = replacing == null ? CalibrationPresets.nextName(options) : replacing;
+        askPresetName("保存眼位配置", suggested, replacing, name -> {
+            if (editor != calibrationEditor) return;
+            storeCalibration(name, field);
+            editor.dismiss();
+        });
+    }
+
+    private void storeCalibration(String name, ControlPointCalibration field) {
+        CalibrationPresets.save(options, name, field);
         refreshCalibrationPresets();
         Toast.makeText(this, "已保存并应用配置", Toast.LENGTH_SHORT).show();
+    }
+
+    private void renameCalibration() {
+        String selected = CalibrationPresets.selected(options);
+        if (CalibrationPresets.FACTORY.equals(selected)) return;
+        askPresetName("重命名眼位配置", selected, selected, name -> {
+            CalibrationPresets.rename(options, selected, name);
+            refreshCalibrationPresets();
+        });
+    }
+
+    private void askPresetName(String title, String suggested, String replacing, Consumer<String> confirmed) {
+        LinearLayout content = stack();
+        content.setPadding(dp(20), 0, dp(20), 0);
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("配置名称");
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(CalibrationPresets.NAME_LIMIT)});
+        input.setText(suggested);
+        input.selectAll();
+        content.addView(input);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(content)
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        dialog.setOnShowListener(window -> {
+            Runnable save = () -> {
+                String name = input.getText().toString().strip();
+                if (!CalibrationPresets.nameAvailable(options, name, replacing)) {
+                    input.setError(name.isEmpty() ? "请输入配置名称" : "请使用未被占用的名称");
+                    return;
+                }
+                dialog.dismiss();
+                confirmed.accept(name);
+            };
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> save.run());
+            input.setOnEditorActionListener((view, action, event) -> {
+                if (action != EditorInfo.IME_ACTION_DONE) return false;
+                save.run();
+                return true;
+            });
+            input.requestFocus();
+        });
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        dialog.show();
     }
 
     private void importCalibration() {
@@ -510,11 +629,8 @@ public final class MainActivity extends Activity {
                 ControlPointCalibration field = ControlPointCalibration.decode(new String(bytes, StandardCharsets.UTF_8));
                 main.post(() -> {
                     if (isDestroyed()) return;
-                    ControlPointCalibration saved = MirrorApp.savedCalibration(options);
-                    if (saved == null || field.equals(saved)) saveCalibration(field);
-                    else new AlertDialog.Builder(this).setMessage("用导入文件替换已保存配置？")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("替换", (dialog, item) -> saveCalibration(field)).show();
+                    askPresetName("命名导入的眼位配置", CalibrationPresets.nextName(options), null,
+                            name -> storeCalibration(name, field));
                 });
             } catch (IOException | IllegalArgumentException | SecurityException invalid) {
                 calibrationFileMessage("导入失败。请选择有效的 CV10 校准文件。");
@@ -618,48 +734,76 @@ public final class MainActivity extends Activity {
                 });
     }
 
-    private void headsetBrightnessChoices() {
-        UsbManager usb = getSystemService(UsbManager.class);
-        UsbDevice device = Headset.find(usb);
-        if (device == null) {
-            message("请先连接 CV10 眼镜。");
-            return;
-        }
-        if (!usb.hasPermission(device)) {
-            requestUsbPermission();
-            return;
-        }
-        headsetBrightness.setEnabled(false);
-        Headset.readBrightness(usb, result -> main.post(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            headsetBrightness.setEnabled(true);
-            if (result < 0) {
-                headsetBrightnessError(result);
-                return;
-            }
-            String[] levels = new String[Headset.BRIGHTNESS_MAX + 1];
-            for (int level = 0; level < levels.length; level++) {
-                levels[level] = (level + 1) + " 档";
-            }
-            levels[0] += "（最低）";
-            levels[Headset.BRIGHTNESS_MAX] += "（最高）";
-            choose("眼镜亮度", levels, result, level -> applyHeadsetBrightness(usb, level));
-        }));
+    private void addHeadsetBrightness() {
+        String title = "眼镜亮度";
+        LinearLayout field = setting(MirrorApp.HEADSET_BRIGHTNESS, title);
+        confirmedBrightness = savedHeadsetBrightness();
+        headsetBrightness = seekBar(field, title, confirmedBrightness, 0, Headset.BRIGHTNESS_MAX,
+                level -> getString(R.string.slider_value, level + 1, " 档"), true, this::applyHeadsetBrightness);
+        brightnessStatus = text("连接 CV10 并允许 USB 访问后可调节。", 13, R.color.projector_muted);
+        brightnessStatus.setPadding(0, 0, 0, dp(6));
+        field.addView(brightnessStatus);
     }
 
-    private void applyHeadsetBrightness(UsbManager usb, int level) {
+    private int savedHeadsetBrightness() {
+        int saved = MirrorApp.headsetBrightness(options);
+        return saved >= 0 ? saved : Headset.BRIGHTNESS_MAX;
+    }
+
+    private void refreshHeadsetBrightness(UsbManager usb, UsbDevice device) {
+        if (!Objects.equals(brightnessDevice, device)) {
+            brightnessRequest++;
+            brightnessDevice = device;
+            brightnessRead = brightnessBusy = false;
+            confirmedBrightness = savedHeadsetBrightness();
+            headsetBrightness.setProgress(confirmedBrightness);
+            showBrightnessStatus(device == null ? "连接 CV10 并允许 USB 访问后可调节。" : "");
+        }
+        boolean visible = headsetBrightness.isShown();
+        if (visible && !brightnessVisible) brightnessRead = false;
+        brightnessVisible = visible;
+        if (device != null && !brightnessRead && !brightnessBusy && visible) {
+            int request = ++brightnessRequest;
+            brightnessRead = brightnessBusy = true;
+            Headset.readBrightness(usb, result -> main.post(() -> {
+                if (isFinishing() || isDestroyed() || request != brightnessRequest) return;
+                brightnessBusy = false;
+                if (result >= 0) confirmedBrightness = result;
+                headsetBrightness.setProgress(confirmedBrightness);
+                headsetBrightness.setEnabled(true);
+                showBrightnessStatus(result >= 0 ? "" : "暂时无法读取眼镜亮度，可拖动滑条重试。");
+            }));
+        }
+        headsetBrightness.setEnabled(device != null && !brightnessBusy);
+    }
+
+    private void applyHeadsetBrightness(int level) {
+        if (brightnessDevice == null || brightnessBusy) return;
+        if (brightnessRead && level == confirmedBrightness && brightnessStatus.getText().length() == 0) {
+            options.edit().putInt(MirrorApp.HEADSET_BRIGHTNESS, level).apply();
+            return;
+        }
+        int request = ++brightnessRequest;
+        brightnessRead = brightnessBusy = true;
         headsetBrightness.setEnabled(false);
+        UsbManager usb = getSystemService(UsbManager.class);
         Headset.setBrightness(usb, level, result -> main.post(() -> {
             if (result >= 0) options.edit().putInt(MirrorApp.HEADSET_BRIGHTNESS, result).apply();
-            if (isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed() || request != brightnessRequest) return;
+            brightnessBusy = false;
+            if (result >= 0) confirmedBrightness = result;
+            headsetBrightness.setProgress(confirmedBrightness);
             headsetBrightness.setEnabled(true);
-            if (result < 0) headsetBrightnessError(result);
-            else Toast.makeText(this, "眼镜亮度已设为 " + (result + 1) + " 档", Toast.LENGTH_SHORT).show();
+            String feedback = "";
+            if (result == Headset.BRIGHTNESS_UNAVAILABLE) feedback = "请确认 CV10 已连接并允许 USB 访问。";
+            else if (result < 0) feedback = "眼镜亮度设置失败，请重试。";
+            showBrightnessStatus(feedback);
         }));
     }
 
-    private void headsetBrightnessError(int result) {
-        message(result == Headset.BRIGHTNESS_UNAVAILABLE ? "请确认 CV10 已连接并允许 USB 访问。" : "眼镜亮度读取或设置失败，请重试。");
+    private void showBrightnessStatus(String feedback) {
+        updateText(brightnessStatus, feedback);
+        brightnessStatus.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private void brightnessChoices() {
@@ -856,14 +1000,19 @@ public final class MainActivity extends Activity {
         value.setChecked(options.getBoolean(key, fallback));
         value.setMinHeight(dp(48));
         value.setOnCheckedChangeListener((button, checked) -> options.edit().putBoolean(key, checked).apply());
-        body.addView(value);
+        setting(key, title).addView(value);
     }
 
-    private SeekBar slider(String title, int current, int min, int max, String unit, IntConsumer changed) {
-        return slider(title, current, min, max, progress -> getString(R.string.slider_value, progress, unit), changed);
+    private SeekBar slider(String key, String title, int current, int min, int max, String unit, IntConsumer changed) {
+        return slider(key, title, current, min, max, progress -> getString(R.string.slider_value, progress, unit), changed);
     }
 
-    private SeekBar slider(String title, int current, int min, int max, IntFunction<String> format, IntConsumer changed) {
+    private SeekBar slider(String key, String title, int current, int min, int max, IntFunction<String> format, IntConsumer changed) {
+        return seekBar(setting(key, title), title, current, min, max, format, false, changed);
+    }
+
+    private SeekBar seekBar(LinearLayout target, String title, int current, int min, int max, IntFunction<String> format,
+                            boolean confirmOnRelease, IntConsumer changed) {
         LinearLayout field = new LinearLayout(this);
         field.setGravity(Gravity.CENTER_VERTICAL);
         field.setPadding(0, dp(8), 0, 0);
@@ -874,7 +1023,7 @@ public final class MainActivity extends Activity {
         value.setBackground(shape(R.color.projector_background, 0, 6));
         value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         field.addView(value);
-        body.addView(field);
+        target.addView(field);
         SeekBar bar = new SeekBar(this);
         bar.setMin(min);
         bar.setMax(max);
@@ -883,20 +1032,67 @@ public final class MainActivity extends Activity {
         bar.setStateDescription(value.getText());
         bar.setContentDescription(title);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean tracking;
             @Override public void onProgressChanged(SeekBar seek, int progress, boolean user) {
                 value.setText(format.apply(progress));
                 seek.setStateDescription(value.getText());
-                if (user) changed.accept(progress);
+                if (user && !tracking) changed.accept(progress);
             }
-            @Override public void onStartTrackingTouch(SeekBar seek) {}
-            @Override public void onStopTrackingTouch(SeekBar seek) {}
+            @Override public void onStartTrackingTouch(SeekBar seek) { tracking = confirmOnRelease; }
+            @Override public void onStopTrackingTouch(SeekBar seek) {
+                if (tracking) {
+                    tracking = false;
+                    changed.accept(seek.getProgress());
+                }
+            }
         });
-        body.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+        target.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
         return bar;
     }
 
+    private LinearLayout setting(String key, String title) {
+        LinearLayout home = stack();
+        body.addView(home, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout row = new LinearLayout(this);
+        home.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout controls = stack();
+        row.addView(controls, new LinearLayout.LayoutParams(0, -2, 1));
+        Button star = actionButton("", () -> {
+            if (!favorites.add(key)) favorites.remove(key);
+            options.edit().putStringSet(MirrorApp.FAVORITE_SETTINGS, new HashSet<>(favorites)).apply();
+            placeSetting(key, settingRows.get(key));
+            emptyFavorites.setVisibility(favoriteSettings.getChildCount() == 1 ? View.VISIBLE : View.GONE);
+        });
+        star.setGravity(Gravity.CENTER);
+        star.setPadding(0, 0, 0, 0);
+        star.setTextSize(21);
+        row.addView(star, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        settingRows.put(key, new SettingRow(home, row, star, title));
+        return controls;
+    }
+
+    private void placeSetting(String key, SettingRow setting) {
+        boolean favorite = favorites.contains(key);
+        LinearLayout destination = showingFavorites && favorite ? favoriteSettings : setting.home();
+        if (setting.view().getParent() != destination) {
+            ((LinearLayout) setting.view().getParent()).removeView(setting.view());
+            destination.addView(setting.view());
+        }
+        setting.star().setText(favorite ? "★" : "☆");
+        setting.star().setTextColor(getColor(favorite ? R.color.projector_accent : R.color.projector_muted));
+        setting.star().setContentDescription((favorite ? "取消收藏：" : "收藏：") + setting.title());
+    }
+
+    private void showSettings(boolean favoritePage) {
+        showingFavorites = favoritePage;
+        settingRows.forEach(this::placeSetting);
+        emptyFavorites.setVisibility(favoriteSettings.getChildCount() == 1 ? View.VISIBLE : View.GONE);
+        favoriteSettings.setVisibility(favoritePage ? View.VISIBLE : View.GONE);
+        allSettings.setVisibility(favoritePage ? View.GONE : View.VISIBLE);
+    }
+
     private void section(String name) {
-        body = card();
+        body = card(allSettings);
         TextView label = line(name);
         label.setTextSize(20);
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -904,7 +1100,7 @@ public final class MainActivity extends Activity {
     }
 
     private void expandableSection(String name, boolean expanded) {
-        LinearLayout card = card();
+        LinearLayout card = card(allSettings);
         LinearLayout contents = stack();
         contents.setVisibility(expanded ? View.VISIBLE : View.GONE);
         Button header = actionButton("", () -> {});
@@ -931,19 +1127,19 @@ public final class MainActivity extends Activity {
         return layout;
     }
 
-    private LinearLayout card() {
+    private LinearLayout card(LinearLayout container) {
         LinearLayout panel = stack();
         panel.setPadding(dp(16), dp(8), dp(16), dp(8));
         panel.setBackground(shape(R.color.projector_panel, R.color.projector_outline, 12));
         LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, -2);
         position.topMargin = dp(12);
-        column.addView(panel, position);
+        container.addView(panel, position);
         return panel;
     }
 
-    private Button button(String title, Runnable action) {
+    private Button button(String key, String title, Runnable action) {
         Button button = actionButton(title, action);
-        body.addView(button, new LinearLayout.LayoutParams(-1, -2));
+        setting(key, title).addView(button, new LinearLayout.LayoutParams(-1, -2));
         return button;
     }
 

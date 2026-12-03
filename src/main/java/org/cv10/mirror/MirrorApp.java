@@ -39,8 +39,9 @@ public final class MirrorApp extends Application {
     static final String AMBIENT_RELATIVE_WIDTH = "ambientRelativeWidth";
     static final String AMBIENT_ANGLE = "ambientAngleDegrees";
     static final String AMBIENT_WIDTH = "ambientWidthPercent";
-    static final String CALIBRATION_PROFILE = "controlPointCalibration";
-    static final String USE_SAVED_CALIBRATION = "useSavedControlPointCalibration";
+    private static final String CALIBRATION_PROFILE = "controlPointCalibration";
+    private static final String USE_SAVED_CALIBRATION = "useSavedControlPointCalibration";
+    static final String FAVORITE_SETTINGS = "favoriteSettings";
     static final String PANEL = "panelRate";
     static final String PHONE = "phoneRate";
     static final String AUDIO = "audio";
@@ -106,7 +107,7 @@ public final class MirrorApp extends Application {
         return "";
     }
 
-    static ControlPointCalibration savedCalibration(SharedPreferences options) {
+    private static ControlPointCalibration legacyCalibration(SharedPreferences options) {
         try {
             String profile = options.getString(CALIBRATION_PROFILE, null);
             if (profile != null) return ControlPointCalibration.decode(profile);
@@ -123,17 +124,6 @@ public final class MirrorApp extends Application {
         return null;
     }
 
-    static ControlPointCalibration activeCalibration(SharedPreferences options) {
-        ControlPointCalibration saved = options.getBoolean(USE_SAVED_CALIBRATION, true)
-                ? savedCalibration(options) : null;
-        return saved != null ? saved : ControlPointCalibration.FACTORY;
-    }
-
-    static void saveCalibration(SharedPreferences options, ControlPointCalibration field) {
-        options.edit().putString(CALIBRATION_PROFILE, field.encode())
-                .putBoolean(USE_SAVED_CALIBRATION, true).apply();
-    }
-
     static int headsetBrightness(SharedPreferences options) {
         int saved = options.getInt(HEADSET_BRIGHTNESS, DEFAULT_HEADSET_BRIGHTNESS);
         return saved >= 0 && saved <= Headset.BRIGHTNESS_MAX ? saved : -1;
@@ -145,6 +135,9 @@ public final class MirrorApp extends Application {
         if (options.contains(LEGACY_SURROUND)) {
             int angle = options.getBoolean(LEGACY_SURROUND, true) ? surroundAngle(options) : 0;
             options.edit().putInt(SURROUND_ANGLE, angle).remove(LEGACY_SURROUND).apply();
+        }
+        if (!options.contains(CalibrationPresets.NAMES)) {
+            CalibrationPresets.migrate(options, legacyCalibration(options), options.getBoolean(USE_SAVED_CALIBRATION, true));
         }
         settings = new SessionSettings(this);
         usbPermission = new Cv10UsbPermission(this);
