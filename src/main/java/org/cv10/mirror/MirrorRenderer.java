@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.cv10.mirror;
 
+import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
@@ -50,6 +51,10 @@ final class MirrorRenderer {
         precision highp float;
         uniform samplerExternalOES phone;
         uniform sampler2D ambientPalette;
+        uniform sampler2D depthMap;
+        uniform sampler2D sceneMatch;
+        uniform vec4 depthFit;
+        uniform float stereoShift;
         uniform mat4 textureTransform;
         uniform vec2 size, cursor;
         uniform vec3 ambientMargin; // horizontal, above, below
@@ -107,7 +112,7 @@ final class MirrorRenderer {
             return cursorEffects.x > 0.5 ? vec3(1.0, 0.18, 0.18) : vec3(1.0, 0.94, 0.45);
         }
 
-        vec3 paint(vec3 ray) {
+        vec3 paint(vec3 ray, float shiftAmount) {
             if (ray.z <= 0.0001) return vec3(0.0);
             vec2 slope = ray.xy / ray.z;
             vec2 apex = eyeOrigin.xy + slope * (1.0 - eyeOrigin.z);
@@ -166,7 +171,12 @@ final class MirrorRenderer {
                 return shaft || arrow || (testEye < 0.5 ? left : right) ? vec3(1.0)
                     : mix(testEye < 0.5 ? vec3(0.02, 0.15, 0.48) : vec3(0.48, 0.15, 0.02), vec3(0.86), line);
             }
-            // The cursor and tap coordinates share the captured image's UVs in both modes.
+            // Both the sampled phone image and CF20 marker use the same inverse stereo warp.
+            if (!outside && shiftAmount > 0.0) {
+                vec4 field = texture2D(depthMap, uv * depthFit.xy + depthFit.zw);
+                float shift = testEye < 0.5 ? -(field.r * 2.0 - 1.0) : field.a * 2.0 - 1.0;
+                uv.x = clamp(uv.x + shift * shiftAmount, 0.0, 1.0);
+            }
             float cursorDistanceSquared = 1.0;
             if (cursorVisible > 0.5) {
                 vec2 d = (uv - cursor) * size;
@@ -191,13 +201,23 @@ final class MirrorRenderer {
         }
 
         void main() {
-            gl_FragColor = vec4(paint(red).r, paint(green).g, paint(blue).b, 1.0);
+            float shift = stereoShift;
+            if (shift > 0.0) shift *= texture2D(sceneMatch, vec2(0.5)).r;
+            gl_FragColor = vec4(paint(red,shift).r, paint(green,shift).g, paint(blue,shift).b, 1.0);
         }
         """;
 
     private final HandlerThread thread = new HandlerThread("CV10 2D");
     private final Handler work;
     private final Handler callback;
+    private final Context app;
+    private HandlerThread depthThread;
+    private Handler depthWorker;
+    private StereoOptions stereoOptions;
+    private StereoDepth depth;
+    private int depthFit, stereoShift;
+    private boolean depthUnavailable, trackCadence;
+    volatile String stereoStatus = "";
     private final Consumer<String> errors;
     private final Stabilizer stabilizer = new Stabilizer();
     private final AmbientPalette ambientPalette = new AmbientPalette();
@@ -255,7 +275,8 @@ final class MirrorRenderer {
     private volatile CaptureAim aimFrame;
     volatile double submitHz = -1;
 
-    MirrorRenderer(Handler callback, Consumer<String> errors) {
+    MirrorRenderer(Context app, Handler callback, Consumer<String> errors) {
+        this.app = app.getApplicationContext();
         this.callback = callback;
         this.errors = errors;
         thread.start();
@@ -290,6 +311,7 @@ final class MirrorRenderer {
                 aimFrame = null;
                 if (context == EGL14.EGL_NO_CONTEXT) return;
                 current(pbuffer);
+                if (surface == null) closeDepth();
                 if (window != EGL14.EGL_NO_SURFACE) {
                     EGL14.eglDestroySurface(egl, window);
                     window = EGL14.EGL_NO_SURFACE;
@@ -312,9 +334,17 @@ final class MirrorRenderer {
 
     void options(MirrorApp.HeadMode headMode, CalibrationPattern calibration, int portraitSize, int landscapeSize,
                  int portraitHeightOffset, int landscapeHeightOffset, int surroundAngle, int distanceMeters,
-                 AmbientOptions ambientOptions, int returnSpeed, int returnDelayMs,
+                 AmbientOptions ambientOptions, StereoOptions stereoOptions, int returnSpeed, int returnDelayMs,
                  ControlPointCalibration.Preview opticalCorrection) {
         work.post(() -> {
+            if (!stereoOptions.equals(this.stereoOptions) || this.calibration != calibration) {
+                if (depth != null && stereoOptions.active() && calibration == CalibrationPattern.NONE
+                        && depth.model == stereoOptions.model() && this.stereoOptions.mode() == stereoOptions.mode()) {
+                    depth.settingsChanged();
+                } else closeDepth();
+                depthUnavailable = false;
+                this.stereoOptions = stereoOptions;
+            }
             if (this.headMode != headMode || this.calibration != calibration) stabilizer.recenter();
             if (this.calibration != calibration || this.portraitSize != portraitSize
                     || this.landscapeSize != landscapeSize || this.surroundAngle != surroundAngle) {
@@ -411,6 +441,10 @@ final class MirrorRenderer {
         textureTransform = uniform("textureTransform");
         ambientMarginUniform = uniform("ambientMargin");
         GLES20.glUniform1i(uniform("ambientPalette"), AmbientPalette.TEXTURE_UNIT);
+        GLES20.glUniform1i(uniform("depthMap"), StereoDepth.UNIT);
+        GLES20.glUniform1i(uniform("sceneMatch"), DepthSceneGate.UNIT);
+        depthFit = uniform("depthFit");
+        stereoShift = uniform("stereoShift");
 
         GLES20.glGenBuffers(2, mesh, 0);
         int[] indices = new int[1];
@@ -454,6 +488,8 @@ final class MirrorRenderer {
     }
 
     private void releaseCapture() {
+        closeDepth();
+        depthUnavailable = false;
         if (capture != null) capture.release();
         if (texture != null) texture.release();
         if (textureId != 0) GLES20.glDeleteTextures(1, new int[]{textureId}, 0);
@@ -546,11 +582,39 @@ final class MirrorRenderer {
             return;
         }
         boolean ambient = ambientOptions.enabled() && !test;
+        if (!test && stereoOptions != null && stereoOptions.active() && !depthUnavailable) {
+            try {
+                if (depth == null) {
+                    if (depthWorker == null) {
+                        depthThread = new HandlerThread("CV10 depth");
+                        depthThread.start();
+                        depthWorker = new Handler(depthThread.getLooper());
+                    }
+                    depth = new StereoDepth(app, egl, config, work, depthWorker, this::requestDraw,
+                            status -> stereoStatus = status, stereoOptions, sourceWidth, sourceHeight);
+                    newFrame = true;
+                }
+                if (newFrame) depth.newFrame(texture.getTimestamp());
+                depth.updateMap(transform, newFrame);
+                if (depth.wantsFrame(startNanos, stereoOptions.eyeShift())) {
+                    current(depth.surface);
+                    try { depth.capture(transform, startNanos, stereoOptions.eyeShift()); }
+                    finally { current(window); }
+                }
+            } catch (RuntimeException | LinkageError error) {
+                Log.e(StereoDepth.TAG, "Depth capture unavailable", error);
+                closeDepth();
+                depthUnavailable = true;
+                stereoStatus = "立体采样不可用，当前显示 2D";
+            }
+        }
         boolean animateAmbient = false;
         if (ambient) animateAmbient = ambientPalette.update(transform, SystemClock.uptimeMillis(), newFrame, ambientOptions);
         else ambientPalette.reset();
         GLES20.glUseProgram(program);
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
+        if (depth != null && !test) depth.uniforms(depthFit, stereoShift);
+        else GLES20.glUniform1f(stereoShift, 0);
         GLES20.glUniformMatrix4fv(textureTransform, 1, false, transform, 0);
         if (screen == null) {
             screen = switch (calibration) {
@@ -585,6 +649,7 @@ final class MirrorRenderer {
         Orientation warp = worldFollow ? stabilizer.sample(latest, now, headMode == MirrorApp.HeadMode.FOLLOW)
                 : Orientation.IDENTITY;
         Orientation tracked = Stabilizer.tracked(latest, now);
+        trackCadence = worldFollow && tracked != null;
         aimFrame = test ? null : new CaptureAim(captureGeneration,
                 new ControllerAim.Frame(screen, yOffset, tracked, warp, margin), !worldFollow);
         warp.writeMatrix(eyeToAnchorMatrix);
@@ -658,6 +723,7 @@ final class MirrorRenderer {
     }
 
     private void recordSubmit(long startNanos, long swapStartNanos, long submittedNanos) {
+        if (depth != null) depth.presented(swapStartNanos, submittedNanos);
         draws++;
         renderNanos += swapStartNanos - startNanos;
         swapNanos += submittedNanos - swapStartNanos;
@@ -665,6 +731,7 @@ final class MirrorRenderer {
         long elapsed = submittedNanos - sampleStartNanos;
         if (elapsed < SAMPLE_NANOS) return;
         submitHz = 1_000_000_000.0 * draws / elapsed;
+        if (depth != null && trackCadence) depth.cadence(submitHz, 1_000_000_000.0/framePeriodNanos, stereoOptions.targetRate());
         Log.i(TAG, "submitted=" + draws + " captured=" + latchedFrames + " intervalMs=" + elapsed / NANOS_PER_MS
                 + " meanRenderUs=" + renderNanos / draws / 1000 + " meanSwapUs=" + swapNanos / draws / 1000
                 + " overBudget=" + overBudget);
@@ -689,12 +756,18 @@ final class MirrorRenderer {
         callback.post(() -> errors.accept(error.getMessage()));
     }
 
+    private void closeDepth() {
+        if (depth != null) { depth.close(); depth = null; }
+        stereoStatus = "";
+    }
+
     void close() {
         closing = true;
         poseWakeArmed.set(false);
         work.removeCallbacksAndMessages(null);
         work.post(() -> {
             releaseCapture();
+            if (depthThread != null) depthThread.quitSafely();
             if (egl != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
                 if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(egl, window);

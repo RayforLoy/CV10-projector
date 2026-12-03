@@ -150,6 +150,8 @@ public final class MainActivity extends Activity {
         section("画面");
         addHeadMode();
         addSurroundAngle();
+        addModeSelector(StereoOptions.MODE, "实时 2D 转 3D", new String[]{"关闭", "视频", "游戏"},
+                StereoOptions.read(options).mode(), index -> options.edit().putInt(StereoOptions.MODE, index).apply());
         toggle("沉浸模式", MirrorApp.AMBIENT_LIGHT, AmbientOptions.DEFAULT.enabled());
         addScreenSize("竖屏画面大小", MirrorApp.PORTRAIT_SIZE);
         SeekBar portraitOffset = addHeightOffset("竖屏高度偏移", MirrorApp.PORTRAIT_HEIGHT_OFFSET);
@@ -165,6 +167,18 @@ public final class MainActivity extends Activity {
         button(MirrorApp.VIEW_DISTANCE, "虚拟距离", this::distanceChoices);
         toggle("显示手机触点", MirrorApp.SHOW_TOUCHES, MirrorApp.DEFAULT_SHOW_TOUCHES);
 
+        expandableSection("立体设置", false);
+        for (int mode = 1; mode <= 2; mode++) {
+            boolean game = mode == 2;
+            StereoOptions profile = StereoOptions.profile(options, mode);
+            String name = game ? "游戏" : "视频";
+            String modelKey = game ? StereoOptions.GAME_MODEL : StereoOptions.VIDEO_MODEL;
+            String strengthKey = game ? StereoOptions.GAME_STRENGTH : StereoOptions.VIDEO_STRENGTH;
+            addModeSelector(modelKey, name + "深度模型", new String[]{"ZipDepth", "MiDaS"}, profile.model().ordinal(),
+                    index -> options.edit().putInt(modelKey, index).apply());
+            slider(strengthKey, name + "立体强度", profile.strength(), 0, 100, "%",
+                    value -> options.edit().putInt(strengthKey, value).apply());
+        }
         expandableSection("色光设置", false);
         addAmbientSettings();
 
@@ -495,6 +509,7 @@ public final class MainActivity extends Activity {
         if (session != null && session.submitHz() >= 0) {
             summary.append("\n应用提交约 ").append(MirrorService.formatHz((float) session.submitHz()));
         }
+        if (session != null && !session.stereoStatus().isEmpty()) summary.append('\n').append(session.stereoStatus());
         if (!notes.isEmpty()) summary.append('\n').append(notes);
         updateText(displayStatus, summary.toString());
         if (sessionActive != (session != null)) {

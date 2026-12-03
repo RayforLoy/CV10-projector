@@ -4,9 +4,9 @@
 
 独立 Android 应用，将手机整屏内容送到 HUAWEI VR Glass CV10。手机控制台采用竖屏，眼镜提供平面和环幕两种画面。两眼各自应用镜片畸变、RGB 色差、光心和面板方向校正。应用提供控制点补偿、固定居中、自动跟随和悬浮。
 
-发布 APK 支持 Android 14 及以上。APK 仅包含 Android 字节码与资源，同一安装包可用于 64 位 ARM（`arm64-v8a`）和 32 位 ARM（`armeabi-v7a`）。
+APK 支持 Android 14 及以上。v0.1.9-rc.1 在同一个 APK 中包含 64 位 ARM（`arm64-v8a`）和 32 位 ARM（`armeabi-v7a`）的 LiteRT 库。高通 HTP 加速适用于具备相应 NPU 和驱动的 64 位骁龙手机。
 
-v0.1.8 可覆盖安装 v0.1.6 和 v0.1.7。从 v0.1.5 升级时需先卸载旧版，因为 v0.1.6 起使用新的 APK 签名。卸载会清除旧版的本地设置。
+v0.1.9-rc.1 可覆盖安装 v0.1.6 至 v0.1.8，并保留本地配置。从 v0.1.5 升级时需先卸载旧版，因为 v0.1.6 起使用新的 APK 签名。卸载会清除旧版的本地设置。
 
 ## 使用
 
@@ -22,6 +22,21 @@ v0.1.8 可覆盖安装 v0.1.6 和 v0.1.7。从 v0.1.5 升级时需先卸载旧�
 8. 从通知或首页停止投屏。屏幕共享结束及拔线也会结束会话。退出会恢复本轮应用的手机亮度、自动亮度模式、亮屏时间、高刷、触点和投屏期间的音频路由。若退出时 Shizuku 暂停，请重新启动它完成恢复。Android 按系统规则对受保护画面留黑。
 
 应用启动后默认打开「收藏」。在「全部设置」点任意选项旁的 ☆ 即可添加，点 ★ 可移除。收藏里的选项可以直接操作，收藏列表会自动保存。
+
+### 实时 2D 转 3D
+
+在「全部设置 → 画面 → 实时 2D 转 3D」选择视频或游戏。初次安装及从 v0.1.8 升级时默认关闭。展开「立体设置」可为两档独立选择模型和调整立体强度，也可将这些控件加入收藏。调整会实时生效，手机原始画面及触摸坐标保持一致。
+
+| 档位 | 初始模型 | 深度更新上限 | 初始强度 |
+| --- | --- | ---: | ---: |
+| 视频 | ZipDepth，512×288，优先 GPU | 24 张/秒 | 55% |
+| 游戏 | MiDaS，256×256，优先高通 QNN HTP | 30 张/秒 | 30% |
+
+强度控制物体前后层次，100% 时单眼的最大水平位移为投屏画面宽度的 1%，0% 显示平面内容。「虚拟距离」仍控制整块屏幕的双眼视差。投屏时首页显示正在使用的模型、推理后端和深度更新上限。加速器初始化失败时使用 CPU，CPU 档上限为 10 张/秒。持续跟随时会按实际提交率调低估深频率，负载恢复后逐步提高。
+
+应用把最新的手机帧按比例缩小，异步估计相对深度。两眼各自优先保留前景，用相邻背景填补侧移露出的窄缝。头动可在两张深度图之间继续更新，静态内容复用已有深度。校准图使用原坐标。模型权重随包提供，可离线使用。打包的 ZipDepth 为 11.76 MiB，MiDaS 为 16.93 MiB。[ZipDepth 项目](https://zipdepth.github.io/) · [MiDaS 量化模型](https://huggingface.co/qualcomm/Midas-V2) · [模型来源与摘要](src/main/assets/depth/SOURCES.md)
+
+Fold7 连续跟随投屏 15 分钟，2D 基线为 90.00 帧/秒，默认游戏档为 89.75 帧/秒，默认视频档为 75.59 帧/秒。MiDaS 更适合优先保证头动流畅度的场景，视频档也可以选它。两款模型的长帧占比都超过本次验收线。[推理延迟、温度与双眼视差实测](FOLD7-STEREO.md)
 
 「声音与亮度」中的「眼镜亮度」滑条对应 CV10 的 1–5 档。连接眼镜并允许 USB 访问后即可调节，拖动松手后写入眼镜，读回成功的档位会在以后启动投屏时恢复。首次投屏默认使用第 5 档。
 
@@ -48,10 +63,11 @@ Get-FileHash .\build\outputs\apk\debug\Cv10Mirror-debug.apk -Algorithm SHA256
 
 ```powershell
 New-Item -ItemType Directory -Force build/optics-check | Out-Null
-$sources = 'Optics', 'ControlPointCalibration', 'ControlPointDraft', 'Orientation', 'ScreenProjection', 'AmbientOptions', 'Stabilizer', 'Cv10ControllerReport', 'ControllerAim', 'ControllerTouchpad', 'TriggerDrag' |
+$sources = 'Optics', 'ControlPointCalibration', 'ControlPointDraft', 'Orientation', 'ScreenProjection', 'AmbientOptions', 'Stabilizer', 'Cv10ControllerReport', 'ControllerAim', 'ControllerTouchpad', 'TriggerDrag', 'DepthField' |
     ForEach-Object { "src/main/java/org/cv10/mirror/$_.java" }
-javac -encoding UTF-8 -d build/optics-check $sources checks/OpticsCheck.java
+javac -encoding UTF-8 -d build/optics-check $sources checks/OpticsCheck.java checks/DepthFieldCheck.java
 java -cp build/optics-check org.cv10.mirror.OpticsCheck
+java -cp build/optics-check org.cv10.mirror.DepthFieldCheck
 ```
 
 Android 投屏将帧直接捕获到 GPU 纹理，输入最长边为 1920 像素，眼镜以原生 3200×1600 双目布局合成。平面按原光学校正路径输出。环幕通过每眼光学校正后的射线与圆柱面求交，画面的展开宽高比与输入一致。自动跟随以眼镜 IMU 计算相对锚定朝向。悬浮以回正时的水平与垂直视角作基准，忽略滚转。CF20 的瞄准射线在双眼之间求交，得到两眼共用的内容坐标。实际身体平移需要位置追踪。

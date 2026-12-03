@@ -59,7 +59,8 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             case MirrorApp.HEAD_MODE, MirrorApp.RETURN_SPEED, MirrorApp.RETURN_DELAY_MS, MirrorApp.PORTRAIT_SIZE,
                     MirrorApp.LANDSCAPE_SIZE, MirrorApp.PORTRAIT_HEIGHT_OFFSET, MirrorApp.LANDSCAPE_HEIGHT_OFFSET,
                     MirrorApp.VIEW_DISTANCE, MirrorApp.SURROUND_ANGLE,
-                    CalibrationPresets.ACTIVE,
+                    CalibrationPresets.ACTIVE, StereoOptions.MODE, StereoOptions.VIDEO_MODEL, StereoOptions.GAME_MODEL,
+                    StereoOptions.VIDEO_STRENGTH, StereoOptions.GAME_STRENGTH,
                     MirrorApp.AMBIENT_LIGHT, MirrorApp.AMBIENT_LIFT_DARK, MirrorApp.AMBIENT_SAMPLE, MirrorApp.AMBIENT_GAIN,
                     MirrorApp.AMBIENT_RELATIVE_WIDTH, MirrorApp.AMBIENT_ANGLE, MirrorApp.AMBIENT_WIDTH -> applyPictureOptions();
             case MirrorApp.SHOW_TOUCHES, MirrorApp.AUDIO -> applySessionSettings();
@@ -140,7 +141,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
             projection.registerCallback(projectionCallbacks, main);
             running = this;
             state = "正在连接 CV10 外屏";
-            renderer = new MirrorRenderer(main, this::stop);
+            renderer = new MirrorRenderer(this, main, this::stop);
             Display phone = displays.getDisplay(Display.DEFAULT_DISPLAY);
             Point size = new Point();
             phone.getRealSize(size);
@@ -375,6 +376,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
     void recenter() { if (renderer != null) renderer.recenter(); }
     void reloadOptions() { applyOptions(); }
     double submitHz() { return renderer == null ? -1 : renderer.submitHz; }
+    String stereoStatus() { return renderer == null ? "" : renderer.stereoStatus; }
     String controllerStatus() {
         return mouse == null ? "等待蓝牙授权" : mouse.status();
     }
@@ -394,7 +396,7 @@ public final class MirrorService extends Service implements DisplayManager.Displ
                 MirrorApp.heightOffset(options, MirrorApp.PORTRAIT_HEIGHT_OFFSET),
                 MirrorApp.heightOffset(options, MirrorApp.LANDSCAPE_HEIGHT_OFFSET),
                 MirrorApp.surroundAngle(options), options.getInt(MirrorApp.VIEW_DISTANCE, 0),
-                MirrorApp.ambientOptions(options),
+                MirrorApp.ambientOptions(options), StereoOptions.read(options),
                 options.getInt(MirrorApp.RETURN_SPEED, Stabilizer.DEFAULT_RETURN_SPEED),
                 options.getInt(MirrorApp.RETURN_DELAY_MS, Stabilizer.DEFAULT_RETURN_DELAY_MS), correction);
         if (headset != null) headset.setTracking(tracksHead());
