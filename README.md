@@ -4,9 +4,9 @@
 
 独立 Android 应用，将手机整屏内容送到 HUAWEI VR Glass CV10。手机控制台采用竖屏，眼镜提供平面和环幕两种画面。两眼各自应用镜片畸变、RGB 色差、光心和面板方向校正。应用提供控制点补偿、固定居中、自动跟随和悬浮。
 
-APK 支持 Android 14 及以上。v0.1.9-rc.1 在同一个 APK 中包含 64 位 ARM（`arm64-v8a`）和 32 位 ARM（`armeabi-v7a`）的 LiteRT 库。高通 HTP 加速适用于具备相应 NPU 和驱动的 64 位骁龙手机。
+APK 支持 Android 14 及以上。v0.1.9-rc.2 在同一个 APK 中包含 64 位 ARM（`arm64-v8a`）和 32 位 ARM（`armeabi-v7a`）的 LiteRT 库。高通 HTP 加速适用于具备相应 NPU 和驱动的 64 位骁龙手机。
 
-v0.1.9-rc.1 可覆盖安装 v0.1.6 至 v0.1.8，并保留本地配置。从 v0.1.5 升级时需先卸载旧版，因为 v0.1.6 起使用新的 APK 签名。卸载会清除旧版的本地设置。
+v0.1.9-rc.2 可覆盖安装 v0.1.6 至 v0.1.9-rc.1，并保留本地配置。从 v0.1.5 升级时需先卸载旧版，因为 v0.1.6 起使用新的 APK 签名。卸载会清除旧版的本地设置。
 
 ## 使用
 
@@ -34,9 +34,13 @@ v0.1.9-rc.1 可覆盖安装 v0.1.6 至 v0.1.8，并保留本地配置。从 v0.1
 
 强度控制物体前后层次，100% 时单眼的最大水平位移为投屏画面宽度的 1%，0% 显示平面内容。「虚拟距离」仍控制整块屏幕的双眼视差。投屏时首页显示正在使用的模型、推理后端和深度更新上限。加速器初始化失败时使用 CPU，CPU 档上限为 10 张/秒。持续跟随时会按实际提交率调低估深频率，负载恢复后逐步提高。
 
-应用把最新的手机帧按比例缩小，异步估计相对深度。两眼各自优先保留前景，用相邻背景填补侧移露出的窄缝。头动可在两张深度图之间继续更新，静态内容复用已有深度。校准图使用原坐标。模型权重随包提供，可离线使用。打包的 ZipDepth 为 11.76 MiB，MiDaS 为 16.93 MiB。[ZipDepth 项目](https://zipdepth.github.io/) · [MiDaS 量化模型](https://huggingface.co/qualcomm/Midas-V2) · [模型来源与摘要](src/main/assets/depth/SOURCES.md)
+游戏和视频两档都会保存送进模型的那一帧颜色。新手机帧或新深度图到达时，在原图宽高各四分之一的纹理上，用当前 RGB 和 5×5 邻域的参考颜色对齐前景轮廓，再生成两眼共用的位移纹理。每眼优先显示较近的表面，用背景补上侧移露出的窄缝。只有头动时直接复用这两张纹理。校准图使用原坐标。[Moonlight XR 的颜色引导滤波](https://github.com/Gilleece/moonlight-android-xr/blob/75d92f2559a91c92a68f05f14fc472b7284cc034/app/src/main/jni/xr-renderer/xr_shaders.c#L195-L228)
 
-Fold7 连续跟随投屏 15 分钟，2D 基线为 90.00 帧/秒，默认游戏档为 89.75 帧/秒，默认视频档为 75.59 帧/秒。MiDaS 更适合优先保证头动流畅度的场景，视频档也可以选它。两款模型的长帧占比都超过本次验收线。[推理延迟、温度与双眼视差实测](FOLD7-STEREO.md)
+模型随包提供，可离线使用。打包的 ZipDepth 为 11.76 MiB，MiDaS 为 16.93 MiB。[ZipDepth 项目](https://zipdepth.github.io/) · [MiDaS 量化模型](https://huggingface.co/qualcomm/Midas-V2) · [模型来源与摘要](src/main/assets/depth/SOURCES.md)
+
+用 `adb -s $serial logcat -s Cv10Depth:I` 查看约五秒一次的 `pairs` 汇总。 `gapFrames` 是当前 RGB 与所用深度的源帧序号之差，按应用实际取得的手机帧计数。`gapUs` 是这两帧的捕获时间戳相差的微秒数。内容相同而复用旧推理时，深度仍记原始源帧。汇总也记录平均值、最大值、本轮实际对齐次数 `aligned` 和使用缓存的提交次数 `reused`。如需逐对查看源帧号和时间戳，可执行 `adb -s $serial shell setprop log.tag.Cv10Depth DEBUG`，再用 `adb -s $serial logcat -s Cv10Depth:D` 读取。
+
+在上一版 v0.1.9-rc.1，Fold7 连续跟随投屏 15 分钟，2D 基线为 90.00 帧/秒，默认游戏档为 89.75 帧/秒，默认视频档为 75.59 帧/秒。两款模型的长帧占比都超过当时的验收线。[rc.1 推理延迟、温度与双眼视差实测](FOLD7-STEREO.md)
 
 「声音与亮度」中的「眼镜亮度」滑条对应 CV10 的 1–5 档。连接眼镜并允许 USB 访问后即可调节，拖动松手后写入眼镜，读回成功的档位会在以后启动投屏时恢复。首次投屏默认使用第 5 档。
 
@@ -63,12 +67,14 @@ Get-FileHash .\build\outputs\apk\debug\Cv10Mirror-debug.apk -Algorithm SHA256
 
 ```powershell
 New-Item -ItemType Directory -Force build/optics-check | Out-Null
-$sources = 'Optics', 'ControlPointCalibration', 'ControlPointDraft', 'Orientation', 'ScreenProjection', 'AmbientOptions', 'Stabilizer', 'Cv10ControllerReport', 'ControllerAim', 'ControllerTouchpad', 'TriggerDrag', 'DepthField' |
+$sources = 'Optics', 'ControlPointCalibration', 'ControlPointDraft', 'Orientation', 'ScreenProjection', 'AmbientOptions', 'Stabilizer', 'Cv10ControllerReport', 'ControllerAim', 'ControllerTouchpad', 'TriggerDrag', 'DepthField', 'DepthFrames' |
     ForEach-Object { "src/main/java/org/cv10/mirror/$_.java" }
 javac -encoding UTF-8 -d build/optics-check $sources checks/OpticsCheck.java checks/DepthFieldCheck.java
 java -cp build/optics-check org.cv10.mirror.OpticsCheck
 java -cp build/optics-check org.cv10.mirror.DepthFieldCheck
 ```
+
+[Android GLES 轮廓回归用例](checks/DepthAlignmentGlCheck.java) 使用 APK 中的着色器，在离屏缓冲区检查上下半幅反向移动的轮廓、双眼遮挡方向和切镜归零。
 
 Android 投屏将帧直接捕获到 GPU 纹理，输入最长边为 1920 像素，眼镜以原生 3200×1600 双目布局合成。平面按原光学校正路径输出。环幕通过每眼光学校正后的射线与圆柱面求交，画面的展开宽高比与输入一致。自动跟随以眼镜 IMU 计算相对锚定朝向。悬浮以回正时的水平与垂直视角作基准，忽略滚转。CF20 的瞄准射线在双眼之间求交，得到两眼共用的内容坐标。实际身体平移需要位置追踪。
 

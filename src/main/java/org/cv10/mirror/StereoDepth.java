@@ -23,7 +23,6 @@ import java.util.function.Consumer;
 
 /** A single in-flight downsized image. The render thread never acquires a CPU image or waits for inference. */
 final class StereoDepth {
-    static final int UNIT = 3;
     static final String TAG = "Cv10Depth";
     private static final String VERTEX = """
         attribute vec2 position;
@@ -36,10 +35,17 @@ final class StereoDepth {
         """;
     private static final String FRAGMENT = """
         #extension GL_OES_EGL_image_external : require
-        precision mediump float;
+        precision highp float;
         uniform samplerExternalOES phone;
+        uniform vec2 stepX, stepY;
         varying highp vec2 st;
-        void main() { gl_FragColor = texture2D(phone, st); }
+        void main() {
+            vec3 sum = vec3(0.);
+            for (int y=0; y<4; y++) for (int x=0; x<4; x++) {
+                sum += texture2D(phone, st + (float(x)-1.5)*stepX + (float(y)-1.5)*stepY).rgb;
+            }
+            gl_FragColor = vec4(sum/16., 1.);
+        }
         """;
     final StereoOptions.Model model;
     private final Context context;
@@ -50,25 +56,28 @@ final class StereoDepth {
     private final DepthField.Fit fit;
     private final ImageReader reader;
     private final FloatBuffer triangle = DepthModel.direct(6*4).asFloatBuffer();
-    private final int[] mapTexture = new int[1];
+    private final DepthFrames frames = new DepthFrames();
+    private final DepthAlignment alignment;
     private final DepthSceneGate sceneGate = new DepthSceneGate();
     private final EGLDisplay display;
     final EGLSurface surface;
-    private int downsample, transform, rate;
-    private long nextCapture, frameStamp, mapStamp, lastInferenceStamp;
+    private int downsample, transform, stepX, stepY, rate;
+    private long nextCapture, lastInferenceStamp;
     private volatile Job job;
-    private record Job(long stamp, float strength) {}
+    private record Job(long frame, long stamp) {}
     private boolean pending = true, ready, failed;
     private volatile boolean closed;
-    private float mapStrength;
+    private float drawShift, cachedShift;
+    private boolean muted, alignedThisDraw;
     private DepthModel engine;
     private DepthField field;
     private ByteBuffer map;
     private byte[] pixels, previous;
     private boolean previousValid;
-    private float lastStrength;
     private DepthField.Fit outputFit;
-    private boolean allocated, firstPresentation;
+    private boolean firstPresentation;
+    private long samples, alignments, reuses, gapFrameSum, gapNsSum, maxGapFrames, maxGapNs;
+    private long loggedRgb, loggedDepth;
     private long lastInferenceUs;
     private String backend = "";
     private final Runnable retry;
@@ -80,6 +89,7 @@ final class StereoDepth {
         retry = () -> { if (!closed) wake.run(); };
         model = options.model(); rate = options.targetRate();
         fit = DepthField.Fit.inside(model.width, model.height, sourceW, sourceH);
+        alignment = new DepthAlignment(sourceW, sourceH);
         triangle.put(new float[]{-1,-1, 3,-1, -1,3}).flip();
         reader = ImageReader.newInstance(model.width, model.height, PixelFormat.RGBA_8888, 3,
                 HardwareBuffer.USAGE_GPU_COLOR_OUTPUT | HardwareBuffer.USAGE_CPU_READ_OFTEN);
@@ -95,8 +105,8 @@ final class StereoDepth {
         try {
             engine = new DepthModel(context, model);
             outputFit = DepthField.Fit.inside(engine.width, engine.height, sourceW, sourceH);
-            field = new DepthField(engine.width, engine.height, outputFit);
-            map = DepthModel.direct(engine.width * engine.height * 2);
+            field = new DepthField(engine.width, outputFit, model.width, fit);
+            map = DepthModel.direct(outputFit.width() * outputFit.height() * 4);
             pixels = new byte[model.width * model.height * 4];
             previous = new byte[pixels.length];
             reader.setOnImageAvailableListener(this::receive, worker);
@@ -110,10 +120,13 @@ final class StereoDepth {
     }
     private void report() { status.accept(model.title + " · " + backend + " · 深度上限 " + rate + " 张/秒"); }
 
-    void newFrame(long stamp) { frameStamp = stamp; pending = true; }
-    void settingsChanged() { pending = true; nextCapture = 0; }
-    boolean wantsFrame(long now, float strength) {
-        if (!pending || !ready || failed || job != null || closed || strength <= 0) return false;
+    boolean newFrame(long stamp) {
+        if (!frames.latch(stamp)) return false;
+        pending = true;
+        return true;
+    }
+    boolean wantsFrame(long now) {
+        if (!pending || !ready || failed || job != null || closed) return false;
         if (now < nextCapture) {
             if (!render.hasCallbacks(retry)) render.postDelayed(retry, (nextCapture - now)/1_000_000L + 1);
             return false;
@@ -121,10 +134,12 @@ final class StereoDepth {
         return true;
     }
     // Called with our ImageReader surface current. Presentation and callback only concern this tiny image.
-    void capture(float[] matrix, long now, float strength) {
+    void capture(float[] matrix, long now) {
         if (downsample == 0) {
             downsample = MirrorRenderer.linkProgram(VERTEX, FRAGMENT, "position");
             transform = GLES20.glGetUniformLocation(downsample, "transform");
+            stepX = GLES20.glGetUniformLocation(downsample, "stepX");
+            stepY = GLES20.glGetUniformLocation(downsample, "stepY");
             EGL14.eglSwapInterval(display, 0);
         }
         GLES20.glViewport(0, 0, model.width, model.height);
@@ -134,14 +149,16 @@ final class StereoDepth {
         GLES20.glViewport(fit.left(), model.height-fit.top()-fit.height(), fit.width(), fit.height());
         GLES20.glUseProgram(downsample);
         GLES20.glUniformMatrix4fv(transform, 1, false, matrix, 0);
+        GLES20.glUniform2f(stepX, matrix[0]/(4*fit.width()), matrix[1]/(4*fit.width()));
+        GLES20.glUniform2f(stepY, matrix[4]/(4*fit.height()), matrix[5]/(4*fit.height()));
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         GLES20.glEnableVertexAttribArray(0);
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, triangle);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
         pending = false;
-        job = new Job(frameStamp, strength);
+        job = new Job(frames.rgbFrame, frames.rgbNs);
         nextCapture = now + 1_000_000_000L/rate;
-        EGLExt.eglPresentationTimeANDROID(display, surface, frameStamp);
+        EGLExt.eglPresentationTimeANDROID(display, surface, frames.rgbNs);
         if (!EGL14.eglSwapBuffers(display, surface)) throw new IllegalStateException("深度采样提交失败");
     }
     private void receive(ImageReader source) {
@@ -161,24 +178,25 @@ final class StereoDepth {
                 }
             }
             boolean same = previousValid && Arrays.equals(previous, pixels);
-            if (same && lastStrength == task.strength) {
+            if (same) {
                 render.post(() -> {
-                    if (closed) return;
-                    boolean faded = frameStamp - mapStamp > 120_000_000L;
-                    mapStamp = task.stamp; job = null;
+                    if (closed || failed) return;
+                    boolean faded = frames.freshness() < 1;
+                    frames.confirmIdentical(task.stamp);
+                    job = null;
                     if (pending || faded) wake.run();
                 });
                 return;
             }
-            boolean cut = !previousValid || (!same && DepthField.cut(previous, pixels, model.width, fit));
-            if (cut) render.post(() -> { if (!closed) { mapStrength = 0; wake.run(); } });
-            long elapsed = same ? 0 : engine.infer(pixels);
+            boolean cut = !previousValid || DepthField.cut(previous, pixels, model.width, fit);
+            if (cut) render.post(() -> { if (!closed) { muted = true; wake.run(); } });
+            long elapsed = engine.infer(pixels);
             float alpha = lastInferenceStamp == 0 ? 1f : (float) -Math.expm1(
                     -Math.max(0, task.stamp-lastInferenceStamp)/42_000_000.0);
-            field.update(engine.depth, cut, alpha, task.strength, map);
+            field.update(engine.depth, cut, alpha, pixels, map);
             sceneGate.sample(pixels, model.width, fit);
             byte[] swap = previous; previous = pixels; pixels = swap;
-            previousValid = true; lastStrength = task.strength; lastInferenceStamp = task.stamp;
+            previousValid = true; lastInferenceStamp = task.stamp;
             render.post(() -> deliver(task, elapsed));
         } catch (RuntimeException | LinkageError error) { failure(error); }
     }
@@ -188,46 +206,56 @@ final class StereoDepth {
         uploadedJob = task; lastInferenceUs = elapsed / 1000; wake.run();
     }
     private Job uploadedJob;
-    void updateMap(float[] matrix, boolean newFrame) {
-        if (closed) return;
-        if (uploadedJob != null) upload();
-        sceneGate.update(matrix, newFrame, triangle);
-    }
-    private void upload() {
-        if (!allocated) GLES20.glGenTextures(1, mapTexture, 0);
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + UNIT);
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mapTexture[0]);
-        if (!allocated) {
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE_ALPHA, engine.width, engine.height,
-                    0, GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, map);
-            allocated = true;
-        } else GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, engine.width, engine.height,
-                GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, map);
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        mapStrength = uploadedJob.strength; mapStamp = uploadedJob.stamp;
-        sceneGate.publish();
-        firstPresentation = true; uploadedJob = null; job = null;
-    }
-    void uniforms(int transform, int shift) {
-        float strength = mapStrength;
-        if (strength > 0) {
-            // An unchanged phone image remains valid indefinitely. Only new content ages a depth map.
-            strength *= Math.max(0, Math.min(1, (220_000_000L - (frameStamp - mapStamp))/100_000_000f));
-            GLES20.glUniform4f(transform, outputFit.width()/(float)engine.width, outputFit.height()/(float)engine.height,
-                    outputFit.left()/(float)engine.width, outputFit.top()/(float)engine.height);
+    void updateMap(float[] matrix, boolean newFrame, float strength) {
+        if (closed || failed) return;
+        if (uploadedJob != null) {
+            alignment.upload(map, outputFit.width(), outputFit.height());
+            frames.publish(uploadedJob.frame, uploadedJob.stamp);
+            sceneGate.publish();
+            firstPresentation = true;
+            muted = false;
+            uploadedJob = null; job = null;
         }
-        GLES20.glUniform1f(shift, strength);
+        sceneGate.update(matrix, newFrame, triangle);
+        drawShift = muted ? 0 : strength * frames.freshness();
+        alignedThisDraw = drawShift > 0 && frames.needsAlignment();
+        if (drawShift > 0 && (alignedThisDraw || drawShift != cachedShift)) {
+            alignment.render(matrix, triangle, drawShift, alignedThisDraw);
+            if (alignedThisDraw) frames.aligned();
+        }
+        cachedShift = drawShift;
+    }
+    float shift() { return drawShift; }
+
+    private String pair() {
+        return " rgbFrame=" + frames.rgbFrame + " depthFrame=" + frames.depthFrame
+                + " rgbSourceNs=" + frames.rgbNs + " depthSourceNs=" + frames.depthNs
+                + " gapFrames=" + frames.gapFrames() + " gapUs=" + frames.gapNs()/1000;
     }
     void presented(long swapStart, long now) {
-        if (!firstPresentation) return;
+        if (failed || frames.depthFrame == 0) return;
+        samples++;
+        if (alignedThisDraw) alignments++;
+        else if (drawShift > 0) reuses++;
+        gapFrameSum += frames.gapFrames(); gapNsSum += frames.gapNs();
+        maxGapFrames = Math.max(maxGapFrames, frames.gapFrames());
+        maxGapNs = Math.max(maxGapNs, frames.gapNs());
+        if ((loggedRgb != frames.rgbFrame || loggedDepth != frames.depthFrame) && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "pair model=" + model.title + pair() + " aligned=" + alignedThisDraw);
+        }
+        loggedRgb = frames.rgbFrame; loggedDepth = frames.depthFrame;
+        if (firstPresentation && Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "model=" + model.title + " backend=" + backend
+                + " inferUs=" + lastInferenceUs + " ageUs=" + (now-frames.depthNs)/1000
+                + " sourceNs=" + frames.depthNs + " swapNs=" + swapStart + " queuedNs=" + now);
         firstPresentation = false;
-        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "model=" + model.title + " backend=" + backend
-                + " inferUs=" + lastInferenceUs + " ageUs=" + (now-mapStamp)/1000
-                + " sourceNs=" + mapStamp + " swapNs=" + swapStart + " queuedNs=" + now);
+    }
+    void reportPairs() {
+        if (samples == 0) return;
+        Log.i(TAG, "pairs model=" + model.title + pair() + " submitted=" + samples
+                + " aligned=" + alignments + " reused=" + reuses
+                + " meanGapFrames=" + Math.round(10.0*gapFrameSum/samples)/10.0 + " maxGapFrames=" + maxGapFrames
+                + " meanGapUs=" + gapNsSum/samples/1000 + " maxGapUs=" + maxGapNs/1000);
+        samples = alignments = reuses = gapFrameSum = gapNsSum = maxGapFrames = maxGapNs = 0;
     }
     void cadence(double hz, double target, int cap) {
         if (!ready || failed) return;
@@ -239,14 +267,15 @@ final class StereoDepth {
         Log.e(TAG, model.title + " unavailable", error);
         render.post(() -> {
             if (closed) return;
-            failed = true; job = null; mapStrength = 0;
+            failed = true; job = null; drawShift = 0;
             status.accept(model.title + " 无法运行，当前显示 2D"); wake.run();
         });
     }
     void close() {
         closed = true; render.removeCallbacks(retry);
+        reportPairs();
         EGL14.eglDestroySurface(display, surface);
-        if (mapTexture[0] != 0) GLES20.glDeleteTextures(1, mapTexture, 0);
+        alignment.close();
         if (downsample != 0) GLES20.glDeleteProgram(downsample);
         sceneGate.close();
         worker.post(() -> {

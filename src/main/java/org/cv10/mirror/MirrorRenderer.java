@@ -52,8 +52,6 @@ final class MirrorRenderer {
         uniform samplerExternalOES phone;
         uniform sampler2D ambientPalette;
         uniform sampler2D depthMap;
-        uniform sampler2D sceneMatch;
-        uniform vec4 depthFit;
         uniform float stereoShift;
         uniform mat4 textureTransform;
         uniform vec2 size, cursor;
@@ -173,8 +171,9 @@ final class MirrorRenderer {
             }
             // Both the sampled phone image and CF20 marker use the same inverse stereo warp.
             if (!outside && shiftAmount > 0.0) {
-                vec4 field = texture2D(depthMap, uv * depthFit.xy + depthFit.zw);
-                float shift = testEye < 0.5 ? -(field.r * 2.0 - 1.0) : field.a * 2.0 - 1.0;
+                vec4 field = texture2D(depthMap, uv);
+                float shift = testEye < 0.5 ? (128.0 - field.r * 255.0)/127.0
+                                            : (field.a * 255.0 - 128.0)/127.0;
                 uv.x = clamp(uv.x + shift * shiftAmount, 0.0, 1.0);
             }
             float cursorDistanceSquared = 1.0;
@@ -201,9 +200,7 @@ final class MirrorRenderer {
         }
 
         void main() {
-            float shift = stereoShift;
-            if (shift > 0.0) shift *= texture2D(sceneMatch, vec2(0.5)).r;
-            gl_FragColor = vec4(paint(red,shift).r, paint(green,shift).g, paint(blue,shift).b, 1.0);
+            gl_FragColor = vec4(paint(red,stereoShift).r, paint(green,stereoShift).g, paint(blue,stereoShift).b, 1.0);
         }
         """;
 
@@ -215,7 +212,7 @@ final class MirrorRenderer {
     private Handler depthWorker;
     private StereoOptions stereoOptions;
     private StereoDepth depth;
-    private int depthFit, stereoShift;
+    private int stereoShift;
     private boolean depthUnavailable, trackCadence;
     volatile String stereoStatus = "";
     private final Consumer<String> errors;
@@ -338,10 +335,9 @@ final class MirrorRenderer {
                  ControlPointCalibration.Preview opticalCorrection) {
         work.post(() -> {
             if (!stereoOptions.equals(this.stereoOptions) || this.calibration != calibration) {
-                if (depth != null && stereoOptions.active() && calibration == CalibrationPattern.NONE
-                        && depth.model == stereoOptions.model() && this.stereoOptions.mode() == stereoOptions.mode()) {
-                    depth.settingsChanged();
-                } else closeDepth();
+                if (!stereoOptions.active() || calibration != CalibrationPattern.NONE || depth == null
+                        || depth.model != stereoOptions.model() || this.stereoOptions.mode() != stereoOptions.mode())
+                    closeDepth();
                 depthUnavailable = false;
                 this.stereoOptions = stereoOptions;
             }
@@ -441,9 +437,7 @@ final class MirrorRenderer {
         textureTransform = uniform("textureTransform");
         ambientMarginUniform = uniform("ambientMargin");
         GLES20.glUniform1i(uniform("ambientPalette"), AmbientPalette.TEXTURE_UNIT);
-        GLES20.glUniform1i(uniform("depthMap"), StereoDepth.UNIT);
-        GLES20.glUniform1i(uniform("sceneMatch"), DepthSceneGate.UNIT);
-        depthFit = uniform("depthFit");
+        GLES20.glUniform1i(uniform("depthMap"), DepthAlignment.OUTPUT_UNIT);
         stereoShift = uniform("stereoShift");
 
         GLES20.glGenBuffers(2, mesh, 0);
@@ -594,11 +588,11 @@ final class MirrorRenderer {
                             status -> stereoStatus = status, stereoOptions, sourceWidth, sourceHeight);
                     newFrame = true;
                 }
-                if (newFrame) depth.newFrame(texture.getTimestamp());
-                depth.updateMap(transform, newFrame);
-                if (depth.wantsFrame(startNanos, stereoOptions.eyeShift())) {
+                boolean rgbChanged = newFrame && depth.newFrame(texture.getTimestamp());
+                depth.updateMap(transform, rgbChanged, stereoOptions.eyeShift());
+                if (depth.wantsFrame(startNanos)) {
                     current(depth.surface);
-                    try { depth.capture(transform, startNanos, stereoOptions.eyeShift()); }
+                    try { depth.capture(transform, startNanos); }
                     finally { current(window); }
                 }
             } catch (RuntimeException | LinkageError error) {
@@ -613,8 +607,7 @@ final class MirrorRenderer {
         else ambientPalette.reset();
         GLES20.glUseProgram(program);
         GLES20.glViewport(0, 0, outputWidth, outputHeight);
-        if (depth != null && !test) depth.uniforms(depthFit, stereoShift);
-        else GLES20.glUniform1f(stereoShift, 0);
+        GLES20.glUniform1f(stereoShift, depth != null && !test ? depth.shift() : 0);
         GLES20.glUniformMatrix4fv(textureTransform, 1, false, transform, 0);
         if (screen == null) {
             screen = switch (calibration) {
@@ -731,7 +724,10 @@ final class MirrorRenderer {
         long elapsed = submittedNanos - sampleStartNanos;
         if (elapsed < SAMPLE_NANOS) return;
         submitHz = 1_000_000_000.0 * draws / elapsed;
-        if (depth != null && trackCadence) depth.cadence(submitHz, 1_000_000_000.0/framePeriodNanos, stereoOptions.targetRate());
+        if (depth != null) {
+            depth.reportPairs();
+            if (trackCadence) depth.cadence(submitHz, 1_000_000_000.0/framePeriodNanos, stereoOptions.targetRate());
+        }
         Log.i(TAG, "submitted=" + draws + " captured=" + latchedFrames + " intervalMs=" + elapsed / NANOS_PER_MS
                 + " meanRenderUs=" + renderNanos / draws / 1000 + " meanSwapUs=" + swapNanos / draws / 1000
                 + " overBudget=" + overBudget);

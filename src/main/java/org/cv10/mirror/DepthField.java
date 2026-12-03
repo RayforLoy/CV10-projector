@@ -4,7 +4,7 @@ package org.cv10.mirror;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
-/** The stereo field maps each output eye pixel back to the original, top-left-origin picture. */
+/** Packs the model's colour guide and filtered depth in top-left-origin picture coordinates. */
 final class DepthField {
     record Fit(int left, int top, int width, int height) {
         static Fit inside(int width, int height, int sourceW, int sourceH) {
@@ -14,18 +14,22 @@ final class DepthField {
             return new Fit((width-w)/2, (height-h)/2, w, h);
         }
     }
-    private final int w;
+    private final int rawWidth;
     private final Fit fit;
-    private final byte[] normalized, warps;
-    private final int[] owners;
+    private final byte[] guide;
+    private final int[] sourceColumn, sourceRow;
     private final float[] samples = new float[1024];
     private boolean history;
 
-    DepthField(int width, int height, Fit fit) {
-        w = width; this.fit = fit;
-        normalized = new byte[w * height]; warps = new byte[normalized.length*2];
-        Arrays.fill(warps, (byte)128);
-        owners = new int[w];
+    DepthField(int rawWidth, Fit fit, int inputWidth, Fit inputFit) {
+        this.rawWidth = rawWidth; this.fit = fit;
+        guide = new byte[fit.width * fit.height * 4];
+        sourceColumn = new int[fit.width];
+        sourceRow = new int[fit.height];
+        for (int x = 0; x < fit.width; x++)
+            sourceColumn[x] = 4 * (inputFit.left + (2*x+1) * inputFit.width / (2*fit.width));
+        for (int y = 0; y < fit.height; y++)
+            sourceRow[y] = 4 * inputWidth * (inputFit.top + (2*y+1) * inputFit.height / (2*fit.height));
     }
     static boolean cut(byte[] previous, byte[] current, int stride, Fit fit) {
         long difference = 0;
@@ -35,50 +39,36 @@ final class DepthField {
         }
         return difference > 12 * 16 * 3 * 52L;
     }
-    void update(float[] raw, boolean reset, float alpha, float eyeShift, ByteBuffer destination) {
+    void update(float[] raw, boolean reset, float alpha, byte[] rgba, ByteBuffer destination) {
         int count = 0;
         for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
-            float value = raw[(fit.top+(2*y+1)*fit.height/64)*w + fit.left+(2*x+1)*fit.width/64];
+            float value = raw[(fit.top+(2*y+1)*fit.height/64)*rawWidth + fit.left+(2*x+1)*fit.width/64];
             if (Float.isFinite(value)) samples[count++] = value;
         }
         Arrays.sort(samples, 0, count);
         float low = count == 0 ? 0 : samples[count/50];
         float high = count == 0 ? 0 : samples[count-1-count/50];
         float scale = high > low + 1e-6f ? 255f/(high-low) : 0f;
-        for (int y = fit.top; y < fit.top + fit.height; y++) {
-            int row = y*w, end = fit.left + fit.width;
-            for (int x = fit.left; x < end; x++) {
-                int i = row+x;
-                int value = scale == 0 || !Float.isFinite(raw[i]) ? 128
-                        : Math.min(255, Math.max(0, Math.round((raw[i]-low)*scale)));
+        int dst = 0;
+        for (int y = 0; y < fit.height; y++) {
+            int row = (fit.top+y)*rawWidth + fit.left;
+            for (int x = 0; x < fit.width; x++, dst += 4) {
+                float depth = raw[row+x];
+                int value = scale == 0 || !Float.isFinite(depth) ? 128
+                        : Math.min(255, Math.max(0, Math.round((depth-low)*scale)));
                 if (history && !reset) {
-                    int old = normalized[i]&255, delta = value-old;
+                    int old = guide[dst+3]&255, delta = value-old;
                     if (Math.abs(delta) < 3) value = old;
                     else if (Math.abs(delta) < 54) value = old + Math.round(delta*alpha);
                 }
-                normalized[i] = (byte)value;
-            }
-            for (int eye = 0; eye < 2; eye++) {
-                Arrays.fill(owners, fit.left, end, -1);
-                float offset = (eye == 0 ? 1 : -1) * eyeShift * fit.width / 127.5f;
-                for (int x = fit.left; x < end; x++) {
-                    int d = normalized[row+x]&255;
-                    int dest = Math.max(fit.left, Math.min(end-1, x + Math.round((d-127.5f)*offset)));
-                    owners[dest] = Math.max(owners[dest], d); // A nearer source covers a farther one.
-                }
-                int x = fit.left;
-                while (x < end) {
-                    if (owners[x] >= 0) { x++; continue; }
-                    int first = x;
-                    while (x < end && owners[x] < 0) x++;
-                    int left = first > fit.left ? owners[first-1] : 255;
-                    int right = x < end ? owners[x] : 255;
-                    Arrays.fill(owners, first, x, Math.min(left, right));
-                }
-                for (x = fit.left; x < end; x++) warps[(row+x)*2+eye] = (byte)owners[x];
+                int src = sourceRow[y] + sourceColumn[x];
+                guide[dst] = rgba[src];
+                guide[dst+1] = rgba[src+1];
+                guide[dst+2] = rgba[src+2];
+                guide[dst+3] = (byte)value;
             }
         }
         history = true;
-        destination.clear(); destination.put(warps).flip();
+        destination.clear(); destination.put(guide).flip();
     }
 }
