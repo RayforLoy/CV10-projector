@@ -55,9 +55,12 @@ final class StereoGeometryGlCheck {
         one("stereoEnabled",1);
         two("curveLimit",10,10);
         GLES20.glUniformMatrix3fv(uniform("eyeToAnchor"),1,false,new float[]{1,0,0,0,1,0,0,0,1},0);
-        for (int angle : new int[]{0,26,90}) for (boolean portrait : new boolean[]{false,true}) {
+        for (int angle : new int[]{0,26,28,90}) for (boolean portrait : new boolean[]{false,true}) {
             int w=portrait?1080:1920, h=portrait?1920:1080;
-            ScreenProjection screen = ScreenProjection.fit(portrait?.4f:.9f,w/(float)h,angle);
+            // The 28-degree case uses the v0.1.9 first-install layout for both orientations.
+            float extent = angle == 28 ? ScreenProjection.extent(50,80,w,h) : (portrait?.4f:.9f);
+            float offset = angle == 28 ? ScreenProjection.verticalOffset(-6,-6,w,h) : (portrait?.12f:-.06f);
+            ScreenProjection screen = ScreenProjection.fit(extent,w/(float)h,angle);
             DepthAlignment align = new DepthAlignment(w,h);
             ByteBuffer guide = ByteBuffer.allocateDirect(250*80*4).order(ByteOrder.nativeOrder());
             for (int y=0;y<80;y++) for (int x=0;x<250;x++) {
@@ -66,9 +69,9 @@ final class StereoGeometryGlCheck {
             guide.flip();
             align.upload(guide,250,80);
             int[][] settings = {{0,64,50,100},{2,80,100,100},{4,64,50,60},{4,50,50,60},
-                    {4,80,50,60},{4,64,0,60},{4,64,100,60},{8,50,0,100}};
+                    {4,80,50,60},{4,64,0,60},{4,64,100,60},{8,50,0,100},{8,75,100,72},{8,75,50,52}};
             for (int[] s:settings) {
-                StereoGeometry geometry = new StereoGeometry(screen,s[0],s[1],s[2],portrait?.12f:-.06f);
+                StereoGeometry geometry = new StereoGeometry(screen,s[0],s[1],s[2],offset);
                 float strength=s[3]/100f;
                 align.render(transform,triangle,geometry,strength,s[0]==0);
                 if (!portrait && angle==0 && s[0]==4 && s[1]==64 && s[2]==50) checkMeters(w/4,h/4);

@@ -1,6 +1,11 @@
 plugins {
     id 'com.android.application' version '8.13.2'
 }
+def armAbis = ['arm64-v8a', 'armeabi-v7a']
+def selectedAbi = providers.gradleProperty('cv10Abi').orNull
+if (selectedAbi != null && !armAbis.contains(selectedAbi)) {
+    throw new GradleException("cv10Abi must be one of ${armAbis.join(', ')}")
+}
 android {
     namespace 'org.cv10.mirror'
     compileSdk 36
@@ -10,9 +15,9 @@ android {
         applicationId 'org.cv10.mirror'
         minSdk 34
         targetSdk 36
-        versionCode 13
-        versionName '0.1.9-rc.3'
-        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        versionCode 14
+        versionName '0.1.9'
+        ndk { abiFilters.addAll(selectedAbi == null ? armAbis : [selectedAbi]) }
     }
     androidResources { noCompress += 'tflite' }
     // The HTP loader locates its DSP libraries next to the delegate on disk.

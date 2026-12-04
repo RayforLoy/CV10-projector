@@ -5,6 +5,7 @@ import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.Display;
+import java.util.Set;
 
 public final class MirrorApp extends Application {
     static final String FOLLOW = "follow";
@@ -80,7 +81,8 @@ public final class MirrorApp extends Application {
     }
 
     static int surroundAngle(SharedPreferences options) {
-        return ScreenProjection.clampAngle(options.getInt(SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE));
+        // Existing installs that never moved the angle slider used a 26-degree screen.
+        return ScreenProjection.clampAngle(options.getInt(SURROUND_ANGLE, 26));
     }
 
     static AmbientOptions ambientOptions(SharedPreferences options) {
@@ -129,6 +131,24 @@ public final class MirrorApp extends Application {
         return saved >= 0 && saved <= Headset.BRIGHTNESS_MAX ? saved : -1;
     }
 
+    // The remaining portable Fold7 settings already match their normal fallbacks. Display modes
+    // are resolved against the connected hardware by phoneRate() and MirrorService.bestMode().
+    private static void setFirstInstallDefaults(SharedPreferences options) {
+        options.edit().putInt(SURROUND_ANGLE, ScreenProjection.DEFAULT_SURROUND_ANGLE)
+                .putInt(LANDSCAPE_SIZE, 80)
+                .putInt(VIEW_DISTANCE, 8)
+                .putInt(AMBIENT_GAIN, 399)
+                .putInt(HEADSET_BRIGHTNESS, 1) // Hardware levels start at zero.
+                .putInt(StereoOptions.MODE, 1)
+                .putInt(StereoOptions.VIDEO_MODEL, StereoOptions.Model.MIDAS.ordinal())
+                .putInt(StereoOptions.VIDEO_STRENGTH, 72)
+                .putInt(StereoOptions.GAME_STRENGTH, 52)
+                .putInt(StereoOptions.IPD_MM, 75)
+                .putInt(StereoOptions.VIDEO_POPOUT, 100)
+                .putStringSet(FAVORITE_SETTINGS, Set.of(AUDIO, BRIGHTNESS, HEAD_MODE, HEADSET_BRIGHTNESS, StereoOptions.MODE))
+                .apply();
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         SharedPreferences options = options(this);
@@ -137,6 +157,7 @@ public final class MirrorApp extends Application {
             options.edit().putInt(SURROUND_ANGLE, angle).remove(LEGACY_SURROUND).apply();
         }
         if (!options.contains(CalibrationPresets.NAMES)) {
+            if (options.getAll().isEmpty()) setFirstInstallDefaults(options);
             CalibrationPresets.migrate(options, legacyCalibration(options), options.getBoolean(USE_SAVED_CALIBRATION, true));
         }
         settings = new SessionSettings(this);

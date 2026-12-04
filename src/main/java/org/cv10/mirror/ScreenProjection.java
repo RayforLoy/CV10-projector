@@ -61,7 +61,7 @@ record ScreenProjection(float width, float height, float halfAngle, float invers
                 ((uv.y() - 0.5) * curvedHeight + yOffset) * Optics.TANGENT_SPAN / depth);
     }
 
-    static final int DEFAULT_SURROUND_ANGLE = 26;
+    static final int DEFAULT_SURROUND_ANGLE = 28;
     static final int MAX_SURROUND_ANGLE = 90;
     static final int MAX_HEIGHT_OFFSET = 30;
 
